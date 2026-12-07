@@ -120,4 +120,11 @@ object RuleLogic {
         com.endroid.latch.data.TriggerType.DAY_OF_WEEK -> 60
         else -> 2
     }
+
+    /** Bluetooth filter: empty matches any device; otherwise a case-insensitive part of the name or the address. */
+    fun deviceMatches(filter: String, name: String?, address: String?): Boolean {
+        val f = filter.trim()
+        if (f.isEmpty()) return true
+        return (name?.contains(f, ignoreCase = true) == true) || (address?.equals(f, ignoreCase = true) == true)
+    }
 }

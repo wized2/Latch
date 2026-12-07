@@ -94,10 +94,19 @@ class ConnectivityReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            BluetoothDevice.ACTION_ACL_CONNECTED ->
-                RuleEngine.onBluetooth(app, true)
-            BluetoothDevice.ACTION_ACL_DISCONNECTED ->
-                RuleEngine.onBluetooth(app, false)
+            BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                val device: BluetoothDevice? = try {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                } catch (_: Exception) { null }
+                // Reading the name needs the Bluetooth permission on Android 12+; fall back to the address.
+                val name = try { device?.name } catch (_: SecurityException) { null }
+                RuleEngine.onBluetooth(app, intent.action == BluetoothDevice.ACTION_ACL_CONNECTED, name, device?.address)
+            }
             Intent.ACTION_SCREEN_ON -> RuleEngine.onScreen(app, true)
             Intent.ACTION_SCREEN_OFF -> RuleEngine.onScreen(app, false)
             Intent.ACTION_AIRPLANE_MODE_CHANGED -> {

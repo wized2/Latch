@@ -173,3 +173,16 @@ class RuleLogicHardeningTest {
         org.junit.Assert.assertEquals(2, RuleLogic.minGapSec(com.endroid.latch.data.TriggerType.WIFI_CONNECTED))
     }
 }
+
+class BluetoothFilterTest {
+    @org.junit.Test fun emptyFilterMatchesAnything() {
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("", null, null))
+    }
+
+    @org.junit.Test fun matchesNamePartOrAddress() {
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("car", "My Car Audio", null))
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("aa:bb:cc:dd:ee:ff", null, "AA:BB:CC:DD:EE:FF"))
+        org.junit.Assert.assertFalse(RuleLogic.deviceMatches("car", "Headset", "11:22"))
+        org.junit.Assert.assertFalse(RuleLogic.deviceMatches("car", null, null))
+    }
+}

@@ -21,6 +21,7 @@
 - The rule list says "paused" when automation is paused
 
 ### New
+- **Bluetooth device filter**: Bluetooth connected/disconnected rules can target one device by name or address instead of every device
 - HTTP GET actions expand `%battery`, `%ssid`, `%time`, `%date` and `%profile` (URL-encoded)
 - Share button on exported rules and other text dialogs
 

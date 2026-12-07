@@ -460,12 +460,14 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                         )
                     }
                 }
-                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED ->
+                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED,
+                TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED ->
                     OutlinedTextField(triggerParam, { triggerParam = it },
                         label = {
                             Text(when (trigger) {
                                     TriggerType.APP_OPENED -> "App package name"
                                     TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED -> "Package filter (empty = any)"
+                                    TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED -> "Device name or address (empty = any)"
                                     else -> "Broadcast action string"
                                 })
                         },

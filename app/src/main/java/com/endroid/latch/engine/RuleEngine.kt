@@ -136,8 +136,10 @@ object RuleEngine {
         } else fire(context, TriggerType.WIFI_DISCONNECTED)
     }
 
-    fun onBluetooth(context: Context, connected: Boolean) =
-        fire(context, if (connected) TriggerType.BLUETOOTH_CONNECTED else TriggerType.BLUETOOTH_DISCONNECTED)
+    fun onBluetooth(context: Context, connected: Boolean, name: String? = null, address: String? = null) {
+        val type = if (connected) TriggerType.BLUETOOTH_CONNECTED else TriggerType.BLUETOOTH_DISCONNECTED
+        match(context) { it.trigger == type && RuleLogic.deviceMatches(it.triggerParam, name, address) }
+    }
 
     fun onScreen(context: Context, on: Boolean) =
         fire(context, if (on) TriggerType.SCREEN_ON else TriggerType.SCREEN_OFF)
