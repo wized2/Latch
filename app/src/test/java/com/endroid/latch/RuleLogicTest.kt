@@ -219,7 +219,7 @@ class VariableExpansionTest {
 
 class RuleListHelpersTest {
     @org.junit.Test fun relativeTimeBuckets() {
-        val now = 10_000_000L
+        val now = 1_000_000_000L
         org.junit.Assert.assertEquals("", RuleLogic.relativeTime(now, 0L))
         org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now - 10_000))
         org.junit.Assert.assertEquals("5 min ago", RuleLogic.relativeTime(now, now - 5 * 60_000))
