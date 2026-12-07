@@ -12,8 +12,8 @@ android {
         applicationId = "com.endroid.latch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.9.0"
+        versionCode = 15
+        versionName = "0.10.0"
         resourceConfigurations += listOf("en", "es", "de")
         buildConfigField("String", "VERSION_NAME", "\"${defaultConfig.versionName}\"")
     }

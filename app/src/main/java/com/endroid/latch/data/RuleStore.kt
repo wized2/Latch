@@ -29,6 +29,8 @@ class RuleStore(private val context: Context) {
     fun load(): List<Rule> = synchronized(LOCK) { loadLocked() }
 
     private fun loadLocked(): List<Rule> {
+        // Every trigger event reads the rules, so parse the file once and serve later reads from memory.
+        cache?.let { return it }
         if (!file.exists()) return emptyList()
         val text = try {
             file.readText()
@@ -36,7 +38,7 @@ class RuleStore(private val context: Context) {
             return emptyList()
         }
         return try {
-            parse(text).first
+            parse(text).first.also { cache = it }
         } catch (_: Exception) {
             // Unreadable file: keep a copy so the next save cannot silently destroy the user's rules.
             runCatching { file.copyTo(File(context.filesDir, "rules.corrupt.json"), overwrite = true) }
@@ -54,6 +56,7 @@ class RuleStore(private val context: Context) {
             file.writeText(arr.toString())
             tmp.delete()
         }
+        cache = rules.toList()
     }
 
     /** Writes the rules and re-arms alarms and services. Does not re-run rules; see [upsert]. */
@@ -69,7 +72,7 @@ class RuleStore(private val context: Context) {
         synchronized(LOCK) {
             val list = loadLocked()
             if (list.none { it.id == id }) return
-            writeLocked(list.map { if (it.id == id) it.copy(lastFiredMs = atMs) else it })
+            writeLocked(list.map { if (it.id == id) it.copy(lastFiredMs = atMs, fireCount = it.fireCount + 1) else it })
         }
     }
 
@@ -90,12 +93,13 @@ class RuleStore(private val context: Context) {
         rearm()
     }
 
-    fun setEnabled(id: String, enabled: Boolean) {
+    /** [evaluate] = false is for rules switched by other rules, so they cannot trigger a cascade. */
+    fun setEnabled(id: String, enabled: Boolean, evaluate: Boolean = true) {
         synchronized(LOCK) {
             writeLocked(loadLocked().map { if (it.id == id) it.copy(enabled = enabled) else it })
         }
         rearm()
-        if (enabled) RuleEngine.evaluateCurrentState(context)
+        if (enabled && evaluate) RuleEngine.evaluateCurrentState(context)
     }
 
     private fun rearm() {
@@ -112,6 +116,7 @@ class RuleStore(private val context: Context) {
             name = src.name + " (copy)",
             enabled = false,
             lastFiredMs = 0L,
+            fireCount = 0,
         )
         upsert(copy)
         return copy
@@ -129,7 +134,7 @@ class RuleStore(private val context: Context) {
      * Returns how many rules were added (replace mode: how many the file contained).
      */
     fun importJson(text: String, replace: Boolean = false): Int {
-        val incoming = parse(text).first.map { it.copy(enabled = false, lastFiredMs = 0L) }
+        val incoming = parse(text).first.map { it.copy(enabled = false, lastFiredMs = 0L, fireCount = 0) }
         if (replace) {
             save(incoming)
             return incoming.size
@@ -148,5 +153,8 @@ class RuleStore(private val context: Context) {
     companion object {
         /** One lock for every RuleStore instance (callers create a new one each time). */
         private val LOCK = Any()
+
+        /** Parsed rules, shared by every instance; only touched while holding [LOCK]. */
+        private var cache: List<Rule>? = null
     }
 }

@@ -47,6 +47,14 @@ object Conditions {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                 pm.isPowerSaveMode.not()
             }
+            ConditionType.AIRPLANE_ON -> airplane(context)
+            ConditionType.AIRPLANE_OFF -> !airplane(context)
+            ConditionType.BLUETOOTH_ON -> bluetoothOn(context)
+            ConditionType.BLUETOOTH_OFF -> !bluetoothOn(context)
+            ConditionType.DEVICE_LOCKED -> locked(context)
+            ConditionType.DEVICE_UNLOCKED -> !locked(context)
+            ConditionType.HEADPHONES_IN -> headphones(context)
+            ConditionType.HEADPHONES_OUT -> !headphones(context)
         }
     }
 
@@ -74,6 +82,31 @@ object Conditions {
         val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
         return if (level >= 0) (level * 100) / scale else 50
     }
+
+    fun airplane(context: Context): Boolean = try {
+        android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+    } catch (_: Exception) { false }
+
+    fun bluetoothOn(context: Context): Boolean = try {
+        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter?.isEnabled == true
+    } catch (_: Exception) { false }
+
+    fun locked(context: Context): Boolean = try {
+        (context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+    } catch (_: Exception) { false }
+
+    fun headphones(context: Context): Boolean = try {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+            when (it.type) {
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> true
+                else -> false
+            }
+        }
+    } catch (_: Exception) { false }
 
     fun screenOn(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager

@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,12 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -48,6 +51,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +97,7 @@ import com.endroid.latch.engine.Elevated
 import com.endroid.latch.engine.PermissionStatus
 import com.endroid.latch.engine.RuleEngine
 import com.endroid.latch.engine.WifiHelper
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 private sealed class Screen {
@@ -106,8 +115,16 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
     var ruleQuery by remember { mutableStateOf("") }
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
     var dialogText by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<Rule?>(null) }
     var dialogTitle by remember { mutableStateOf("") }
+    var tagFilter by remember { mutableStateOf<String?>(null) }
+    var sortRecent by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pauseTick by remember { mutableIntStateOf(0) }
+    val settings = remember { SettingsStore(context) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    // Rules that need Shizuku/root get a warning on their card when neither is available.
+    val elevatedOk = remember { Elevated.shizukuAvailable() || settings.elevatedShell }
 
     fun reload() {
         rules = store.load()
@@ -123,18 +140,47 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    // Re-read on every recomposition so a timed pause that ends (or a tile toggle) shows up; pauseTick forces one.
+    val paused = pauseTick.let { settings.automationPaused }
+
     when (val s = screen) {
         Screen.List -> Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(if (SettingsStore(context).automationPaused) "Latch · paused" else "Latch") },
+                    title = { Text(if (paused) "Latch · paused" else "Latch") },
                     actions = {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (paused) {
+                                    DropdownMenuItem(
+                                        text = { Text("Resume automation") },
+                                        onClick = { settings.automationPaused = false; pauseTick++; menuOpen = false },
+                                    )
+                                } else {
+                                    listOf("Pause for 1 hour" to 3_600_000L, "Pause for 8 hours" to 28_800_000L)
+                                        .forEach { (label, ms) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label) },
+                                                onClick = { settings.pauseForMs(ms); pauseTick++; menuOpen = false },
+                                            )
+                                        }
+                                    DropdownMenuItem(
+                                        text = { Text("Pause until resumed") },
+                                        onClick = { settings.automationPaused = true; pauseTick++; menuOpen = false },
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { screen = Screen.Settings }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings")
                         }
                     },
                 )
             },
+            snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
                 FloatingActionButton(onClick = { screen = Screen.Edit(null) }) {
                     Icon(Icons.Default.Add, contentDescription = "Add")
@@ -143,7 +189,7 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         ) { padding ->
             if (rules.isEmpty()) {
                 Column(
-                    Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    Modifier.fillMaxSize().padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -190,6 +236,38 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                                 RuleAction(ActionType.TOAST, text = "Charging"),
                             ),
                         ),
+                        Rule(
+                            name = "Night mode",
+                            trigger = TriggerType.TIME_WINDOW,
+                            triggerValue = 22, triggerValue2 = 0, triggerParam = "07:00",
+                            actions = listOf(
+                                RuleAction(ActionType.DND_MODE, param = "on"),
+                                RuleAction(ActionType.SET_BRIGHTNESS, param = "20"),
+                            ),
+                        ),
+                        Rule(
+                            name = "Weekday morning hello",
+                            trigger = TriggerType.DAY_OF_WEEK,
+                            triggerValue = 0b0111110, triggerValue2 = 7 * 60 + 30,
+                            actions = listOf(
+                                RuleAction(ActionType.NOTIFY, title = "Good morning", text = "It is %day, battery %battery%"),
+                            ),
+                        ),
+                        Rule(
+                            name = "Bluetooth → start music",
+                            trigger = TriggerType.BLUETOOTH_CONNECTED,
+                            actions = listOf(
+                                RuleAction(ActionType.MEDIA_VOLUME, param = "60"),
+                                RuleAction(ActionType.MEDIA_PLAY_PAUSE),
+                            ),
+                        ),
+                        Rule(
+                            name = "Storage low alert",
+                            trigger = TriggerType.STORAGE_LOW,
+                            actions = listOf(
+                                RuleAction(ActionType.NOTIFY, title = "Storage is low", text = "Free some space (%date)"),
+                            ),
+                        ),
                     )
                     templates.forEach { tmpl ->
                         OutlinedButton(
@@ -200,15 +278,45 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                 }
             } else {
                 val q = ruleQuery.trim()
-                val visible = remember(rules, q) {
-                    val base = if (q.isEmpty()) rules
-                    else rules.filter {
-                        it.name.contains(q, ignoreCase = true) ||
-                            it.trigger.name.contains(q, ignoreCase = true)
+                val tags = remember(rules) {
+                    rules.map { it.tag.trim() }.filter { it.isNotEmpty() }.distinct().sortedBy { it.lowercase() }
+                }
+                val activeTag = tagFilter?.takeIf { it in tags }
+                val visible = remember(rules, q, activeTag, sortRecent) {
+                    val order = if (sortRecent) {
+                        compareByDescending<Rule> { it.enabled }.thenByDescending { it.lastFiredMs }.thenBy { it.name.lowercase() }
+                    } else {
+                        compareByDescending<Rule> { it.enabled }.thenBy { it.name.lowercase() }
                     }
-                    base.sortedWith(compareByDescending<Rule> { it.enabled }.thenBy { it.name.lowercase() })
+                    rules.filter { r ->
+                        (activeTag == null || r.tag.trim() == activeTag) &&
+                            RuleLogic.matchesQuery(
+                                listOf(r.name, r.tag, r.notes, r.trigger.name, r.triggerSummary())
+                                    .plus(r.actions.map { it.summary() }).joinToString(" "),
+                                q,
+                            )
+                    }.sortedWith(order)
                 }
                 Column(Modifier.padding(padding)) {
+                    if (paused) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val until = settings.pausedUntilMs
+                                Text(
+                                    if (until > System.currentTimeMillis()) {
+                                        "Automation paused until " +
+                                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(until))
+                                    } else "Automation is paused",
+                                    Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                                TextButton(onClick = { settings.automationPaused = false; pauseTick++ }) { Text("Resume") }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = ruleQuery,
                         onValueChange = { ruleQuery = it },
@@ -217,8 +325,22 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         singleLine = true,
                         label = { Text("Search rules") },
-                        placeholder = { Text("Name or trigger") },
+                        placeholder = { Text("Name, tag, trigger or action") },
                     )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(selected = activeTag == null, onClick = { tagFilter = null }, label = { Text("All (${rules.size})") })
+                        tags.forEach { t ->
+                            FilterChip(
+                                selected = activeTag == t,
+                                onClick = { tagFilter = if (activeTag == t) null else t },
+                                label = { Text(t) },
+                            )
+                        }
+                        FilterChip(selected = sortRecent, onClick = { sortRecent = !sortRecent }, label = { Text("Recent first") })
+                    }
                     if (visible.isEmpty()) {
                         Column(Modifier.padding(24.dp)) {
                             Text(
@@ -239,7 +361,17 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                                     rule = rule,
                                     onToggle = { store.setEnabled(rule.id, it); reload() },
                                     onClick = { screen = Screen.Edit(rule) },
-                                    onDelete = { pendingDelete = rule },
+                                    onDelete = {
+                                        store.delete(rule.id)
+                                        reload()
+                                        scope.launch {
+                                            val res = snackbar.showSnackbar(
+                                                "Deleted “${rule.name}”", actionLabel = "Undo", duration = SnackbarDuration.Long,
+                                            )
+                                            if (res == SnackbarResult.ActionPerformed) { store.upsert(rule); reload() }
+                                        }
+                                    },
+                                    needsElevation = !elevatedOk && rule.actions.any { RuleLogic.needsElevation(it.type) },
                                     onRun = { RuleEngine.run(context, rule) },
                                     onDuplicate = { store.duplicate(rule.id); reload() },
                                 )
@@ -262,28 +394,6 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         )
     }
 
-    
-    pendingDelete?.let { rule ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("Delete rule?") },
-            text = {
-                Text("Delete “${rule.name}”? This cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        store.delete(rule.id)
-                        pendingDelete = null
-                        reload()
-                    },
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 
     dialogText?.let { text ->
         AlertDialog(
@@ -318,6 +428,7 @@ private fun RuleCard(
     onDelete: () -> Unit,
     onRun: () -> Unit,
     onDuplicate: () -> Unit = {},
+    needsElevation: Boolean = false,
 ) {
     Card(
         onClick = onClick,
@@ -336,6 +447,23 @@ private fun RuleCard(
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val last = RuleLogic.relativeTime(System.currentTimeMillis(), rule.lastFiredMs)
+                Text(
+                    when {
+                        rule.fireCount > 0 -> "Fired ${rule.fireCount}× · $last"
+                        last.isNotEmpty() -> "Last fired $last"
+                        else -> "Never fired"
+                    } + if (rule.tag.isNotBlank()) " · #${rule.tag.trim()}" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (needsElevation) {
+                    Text(
+                        "⚠ Needs Shizuku or root for some actions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }
@@ -547,6 +675,7 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                             actions = actions, cooldownSec = cooldown, notes = notes, tag = tag,
                             profileId = profileId, conditionMode = conditionMode, condition2 = condition2,
                             lastFiredMs = initial?.lastFiredMs ?: 0L,
+                            fireCount = initial?.fireCount ?: 0,
                         ),
                     )
                 },
@@ -677,6 +806,30 @@ private fun ActionEditor(
                         label = { Text("URL to request (GET)") },
                         placeholder = { Text("https://…") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
+                ActionType.ENABLE_RULE, ActionType.DISABLE_RULE, ActionType.RUN_RULE ->
+                    OutlinedTextField(action.param, { onChange(action.copy(param = it)) },
+                        label = { Text("Name of the other rule") },
+                        supportingText = { Text("Matches the rule name, ignoring case") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                ActionType.SET_PROFILE -> {
+                    val ctx = LocalContext.current
+                    val ids = remember { ProfileStore(ctx).load().map { it.id } }
+                    EnumStringDropdown("Switch to profile", ids, action.param.ifBlank { "choose…" }) {
+                        onChange(action.copy(param = it))
+                    }
+                }
+                ActionType.PAUSE_AUTOMATION ->
+                    EnumStringDropdown("Automation", listOf("on", "off"), action.param.ifBlank { "on" }) {
+                        onChange(action.copy(param = it))
+                    }
+                ActionType.SCREEN_TIMEOUT -> {
+                    val v = action.param.toIntOrNull()?.coerceIn(15, 600) ?: 60
+                    Text("Screen timeout: ${v}s", style = MaterialTheme.typography.labelLarge)
+                    Slider(value = v.toFloat(),
+                        onValueChange = { onChange(action.copy(param = it.toInt().coerceIn(15, 600).toString())) },
+                        valueRange = 15f..600f)
+                    Text("Needs Modify system settings", style = MaterialTheme.typography.bodySmall)
+                }
                 ActionType.SKIP_TO_NEXT, ActionType.MEDIA_PREV, ActionType.MEDIA_PLAY_PAUSE,
                 ActionType.OPEN_SYSTEM_SETTINGS ->
                     Text("No extra options — runs as soon as the rule fires.",

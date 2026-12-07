@@ -1,3 +1,25 @@
+## 0.10.0
+
+### New
+- **Rule stats**: every rule card shows how many times it fired and when ("Fired 12× · 5 min ago"); battery rules now record their runs too
+- **Tag filters and sorting** on the home list, plus a "Recent first" sort; search also matches tags, notes and actions, and every word must match
+- **Undo delete**: deleting a rule shows an Undo bar instead of a confirmation dialog
+- **Timed pause**: pause for 1 hour, 8 hours or until resumed from the top-bar menu; a banner shows when automation resumes
+- **Rule-to-rule actions**: Enable rule, Disable rule and Run rule (by name), plus Switch profile, Pause/Resume automation and Screen timeout
+- **More conditions**: airplane mode, Bluetooth, device locked/unlocked, headphones connected
+- **More variables**: `%day`, `%rule`, `%charging`, `%wifi` (alongside `%battery %ssid %time %date %profile`); Speak now expands variables too
+- Warning on cards whose actions need Shizuku or root when neither is available
+- Four more starter templates (Night mode, Weekday morning, Bluetooth music, Storage alert)
+
+### Faster and lighter
+- Rules are parsed once and served from memory instead of re-reading the file on every trigger event
+- Variables are resolved only when a text uses them, and expanded in a single pass
+
+### Fixes
+- A Wi-Fi name (or other value) that itself contains a variable such as `%time` is no longer expanded a second time
+- Card summaries show both conditions with their AND/OR logic
+- The empty-state template list scrolls on small screens
+
 ## 0.9.0
 
 ### Security

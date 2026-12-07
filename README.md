@@ -46,7 +46,10 @@ Notify · toast · ringer · **open app** · **open URL** · **brightness** · *
 
 ### More
 - Multi-step action lists per rule  
-- Cooldown + notes on each rule  
+- Cooldown + notes on each rule, fire count and last-fired time  
+- Tag filters, sort by recent, undo delete, timed pause (1 h / 8 h)  
+- Rule-to-rule actions (enable / disable / run by name), profile switching  
+- Variables: `%battery %ssid %time %date %day %profile %rule %charging %wifi`  
 - **Search** on the home list (name / trigger)  
 - Home-screen **widget** (toggle a rule)  
 - **Plugin API** for other FOSS apps  

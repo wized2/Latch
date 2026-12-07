@@ -127,4 +127,56 @@ object RuleLogic {
         if (f.isEmpty()) return true
         return (name?.contains(f, ignoreCase = true) == true) || (address?.equals(f, ignoreCase = true) == true)
     }
+
+    private val VAR_NAMES = Regex("%(battery|ssid|time|date|profile|rule|day|charging|wifi)", RegexOption.IGNORE_CASE)
+
+    /**
+     * Expands %variables in ONE pass, so a value that itself contains "%time" (an SSID is attacker-controlled)
+     * is never expanded again. [resolve] is called lazily, only for variables the text actually uses.
+     */
+    fun expandVars(input: String, quote: (String) -> String, resolve: (String) -> String): String {
+        if (input.indexOf('%') < 0) return input
+        return VAR_NAMES.replace(input) { m -> quote(resolve(m.groupValues[1].lowercase())) }
+    }
+
+    /** "just now", "5 min ago", "3 h ago", "2 d ago"; empty when [thenMs] is not set. */
+    fun relativeTime(nowMs: Long, thenMs: Long): String {
+        if (thenMs <= 0L) return ""
+        val s = ((nowMs - thenMs) / 1000).coerceAtLeast(0)
+        return when {
+            s < 45 -> "just now"
+            s < 3600 -> "${(s / 60).coerceAtLeast(1)} min ago"
+            s < 86_400 -> "${s / 3600} h ago"
+            else -> "${s / 86_400} d ago"
+        }
+    }
+
+    /** Finds a rule by exact id first, then by case-insensitive name. Null when nothing (or no unique name) matches. */
+    fun <T> findByRef(items: List<T>, ref: String, id: (T) -> String, name: (T) -> String): T? {
+        val r = ref.trim()
+        if (r.isEmpty()) return null
+        items.firstOrNull { id(it) == r }?.let { return it }
+        val byName = items.filter { name(it).trim().equals(r, ignoreCase = true) }
+        return byName.singleOrNull() ?: byName.firstOrNull()
+    }
+
+    /** Actions that need Shizuku or root to do anything. */
+    fun needsElevation(type: com.endroid.latch.data.ActionType): Boolean = when (type) {
+        com.endroid.latch.data.ActionType.SHELL,
+        com.endroid.latch.data.ActionType.FORCE_STOP,
+        com.endroid.latch.data.ActionType.MOBILE_DATA,
+        com.endroid.latch.data.ActionType.AIRPLANE_MODE,
+        com.endroid.latch.data.ActionType.WIFI_ENABLE,
+        com.endroid.latch.data.ActionType.BLUETOOTH_ENABLE -> true
+        else -> false
+    }
+
+    /** True for the "off"-style spellings used by on/off action params. */
+    fun isOff(param: String): Boolean = param.trim().lowercase() in setOf("off", "false", "0")
+
+    /** Search text match: every word must appear in [haystack]. */
+    fun matchesQuery(haystack: String, query: String): Boolean {
+        val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return words.all { haystack.contains(it, ignoreCase = true) }
+    }
 }
