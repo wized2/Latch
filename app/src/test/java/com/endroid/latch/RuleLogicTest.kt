@@ -155,3 +155,34 @@ class RuleLogicTest {
         assertFalse(RuleLogic.isClockTime(""))
     }
 }
+
+class RuleLogicHardeningTest {
+    @org.junit.Test fun shellQuoteNeutralisesInjection() {
+        org.junit.Assert.assertEquals("'a;reboot;'", RuleLogic.shellQuote("a;reboot;"))
+        org.junit.Assert.assertEquals("'x'\\''; id; '\\''y'", RuleLogic.shellQuote("x'; id; 'y"))
+        org.junit.Assert.assertEquals("''", RuleLogic.shellQuote(""))
+    }
+
+    @org.junit.Test fun urlEncodeEscapesReservedCharacters() {
+        org.junit.Assert.assertEquals("My%20Wi-Fi%26x%3D1", RuleLogic.urlEncode("My Wi-Fi&x=1"))
+    }
+
+    @org.junit.Test fun clockTriggersGetAFullMinuteFloor() {
+        org.junit.Assert.assertEquals(60, RuleLogic.minGapSec(com.endroid.latch.data.TriggerType.TIME_DAILY))
+        org.junit.Assert.assertEquals(60, RuleLogic.minGapSec(com.endroid.latch.data.TriggerType.DAY_OF_WEEK))
+        org.junit.Assert.assertEquals(2, RuleLogic.minGapSec(com.endroid.latch.data.TriggerType.WIFI_CONNECTED))
+    }
+}
+
+class BluetoothFilterTest {
+    @org.junit.Test fun emptyFilterMatchesAnything() {
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("", null, null))
+    }
+
+    @org.junit.Test fun matchesNamePartOrAddress() {
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("car", "My Car Audio", null))
+        org.junit.Assert.assertTrue(RuleLogic.deviceMatches("aa:bb:cc:dd:ee:ff", null, "AA:BB:CC:DD:EE:FF"))
+        org.junit.Assert.assertFalse(RuleLogic.deviceMatches("car", "Headset", "11:22"))
+        org.junit.Assert.assertFalse(RuleLogic.deviceMatches("car", null, null))
+    }
+}

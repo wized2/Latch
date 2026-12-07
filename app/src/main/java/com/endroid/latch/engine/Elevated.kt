@@ -116,6 +116,13 @@ object Elevated {
                 }
             } catch (_: Exception) { }
         }.apply { isDaemon = true; start() }
+        // Unread stderr can fill the pipe and stall the command until the timeout.
+        Thread {
+            try {
+                val buf = ByteArray(1024)
+                p.errorStream.use { while (it.read(buf) >= 0) { } }
+            } catch (_: Exception) { }
+        }.apply { isDaemon = true; start() }
         val finished = try {
             p.waitFor(timeoutSec, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
@@ -141,10 +148,8 @@ object Elevated {
                 arrayOf("/system/bin/sh", "-c", cmd),
             )) {
                 val p = shizukuProcess(argv)
-                if (p != null) {
-                    val r = drain(p, 15)
-                    if (r.first != -1 || r.second.isNotBlank()) return r
-                }
+                // Once a process started, its result is final: re-running a timed-out command could repeat side effects.
+                if (p != null) return drain(p, 15)
             }
         }
         if (allowSu && hasSu()) {

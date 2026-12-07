@@ -83,7 +83,8 @@ class ConnectivityReceiver : BroadcastReceiver() {
                 val lastTs = prefs.getLong("wifi_ts", 0L)
                 if (now - lastTs < 800L) return
                 if (wifi != was) {
-                    prefs.edit().putBoolean("wifi", wifi).putLong("wifi_ts", now).apply()
+                    prefs.edit().putBoolean("wifi", wifi).putLong("wifi_ts", now)
+                        .putString("ssid", if (wifi) ssid else null).apply()
                     RuleEngine.onWifi(app, wifi, ssid)
                 } else if (wifi && !ssid.isNullOrBlank()) {
                     val lastSsid = prefs.getString("ssid", null)
@@ -93,10 +94,19 @@ class ConnectivityReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            BluetoothDevice.ACTION_ACL_CONNECTED ->
-                RuleEngine.onBluetooth(app, true)
-            BluetoothDevice.ACTION_ACL_DISCONNECTED ->
-                RuleEngine.onBluetooth(app, false)
+            BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                val device: BluetoothDevice? = try {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    }
+                } catch (_: Exception) { null }
+                // Reading the name needs the Bluetooth permission on Android 12+; fall back to the address.
+                val name = try { device?.name } catch (_: SecurityException) { null }
+                RuleEngine.onBluetooth(app, intent.action == BluetoothDevice.ACTION_ACL_CONNECTED, name, device?.address)
+            }
             Intent.ACTION_SCREEN_ON -> RuleEngine.onScreen(app, true)
             Intent.ACTION_SCREEN_OFF -> RuleEngine.onScreen(app, false)
             Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
@@ -153,7 +163,7 @@ class DailyAlarmReceiver : BroadcastReceiver() {
         val ruleId = intent.getStringExtra(EXTRA_RULE_ID)
         val store = RuleStore(app)
         if (!ruleId.isNullOrBlank()) {
-            store.load().find { it.id == ruleId && it.enabled }?.let { RuleEngine.run(app, it) }
+            store.load().find { it.id == ruleId && it.enabled }?.let { RuleEngine.runChecked(app, it) }
         } else {
             val cal = Calendar.getInstance()
             RuleEngine.onTimeTick(app, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
@@ -182,7 +192,7 @@ class PluginReceiver : BroadcastReceiver() {
             ACTION_RUN_RULE -> {
                 val id = intent.getStringExtra(EXTRA_RULE_ID) ?: return
                 RuleStore(app).load().find { it.id == id && it.enabled }?.let {
-                    RuleEngine.run(app, it)
+                    RuleEngine.runChecked(app, it)
                 }
             }
         }

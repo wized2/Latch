@@ -8,7 +8,9 @@ import java.util.Date
 import java.util.Locale
 
 object Variables {
-    fun expand(context: Context, input: String): String {
+    enum class Quote { NONE, SHELL, URL }
+
+    fun expand(context: Context, input: String, quote: Quote = Quote.NONE): String {
         if (input.isEmpty() || !input.contains('%')) return input
         val battery = PowerReceiver.batteryPercent(context, null).coerceAtLeast(0)
         val ssid = try {
@@ -18,12 +20,17 @@ object Variables {
         } catch (_: Exception) { "unknown" }
         val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        fun q(v: String): String = when (quote) {
+            Quote.NONE -> v
+            Quote.SHELL -> com.endroid.latch.engine.RuleLogic.shellQuote(v)
+            Quote.URL -> com.endroid.latch.engine.RuleLogic.urlEncode(v)
+        }
         return input
-            .replace("%battery", battery.toString(), ignoreCase = true)
-            .replace("%ssid", ssid, ignoreCase = true)
-            .replace("%time", time, ignoreCase = true)
-            .replace("%date", date, ignoreCase = true)
-            .replace("%profile", SettingsActive.profileName(context), ignoreCase = true)
+            .replace("%battery", q(battery.toString()), ignoreCase = true)
+            .replace("%ssid", q(ssid), ignoreCase = true)
+            .replace("%time", q(time), ignoreCase = true)
+            .replace("%date", q(date), ignoreCase = true)
+            .replace("%profile", q(SettingsActive.profileName(context)), ignoreCase = true)
     }
 }
 

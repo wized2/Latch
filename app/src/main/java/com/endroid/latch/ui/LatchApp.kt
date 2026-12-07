@@ -55,6 +55,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,7 +127,7 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         Screen.List -> Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Latch") },
+                    title = { Text(if (SettingsStore(context).automationPaused) "Latch · paused" else "Latch") },
                     actions = {
                         IconButton(onClick = { screen = Screen.Settings }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings")
@@ -295,6 +296,16 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                 )
             },
             confirmButton = { TextButton(onClick = { dialogText = null }) { Text("Close") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, dialogTitle)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(send, "Share")) }
+                }) { Text("Share") }
+            },
         )
     }
 }
@@ -449,12 +460,14 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                         )
                     }
                 }
-                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED ->
+                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED,
+                TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED ->
                     OutlinedTextField(triggerParam, { triggerParam = it },
                         label = {
                             Text(when (trigger) {
                                     TriggerType.APP_OPENED -> "App package name"
                                     TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED -> "Package filter (empty = any)"
+                                    TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED -> "Device name or address (empty = any)"
                                     else -> "Broadcast action string"
                                 })
                         },
@@ -488,7 +501,11 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                 else -> Unit
             }
 
-            EnumStringDropdown("Profile", listOf("default", "home", "work", "sleep"), profileId) { profileId = it }
+            val profileCtx = LocalContext.current
+            val profileChoices = remember(profileId) {
+                (listOf("default") + ProfileStore(profileCtx).load().map { it.id } + profileId).distinct()
+            }
+            EnumStringDropdown("Profile", profileChoices, profileId) { profileId = it }
             EnumDropdown("Condition A", ConditionType.entries, condition) { condition = it }
             EnumDropdown("Condition B", ConditionType.entries, condition2) { condition2 = it }
             EnumStringDropdown("A/B logic", listOf("AND", "OR"), conditionMode) { conditionMode = it }
@@ -684,7 +701,10 @@ private fun SettingsScreen(
     var plugin by remember { mutableStateOf(settings.pluginApiEnabled) }
     var logRuns by remember { mutableStateOf(settings.logRuns) }
     var tick by remember { mutableIntStateOf(0) }
-    val perms = remember(tick) { PermissionStatus.all(context) }
+    // su / Shizuku probes can block, so they run off the main thread (Settings used to freeze on open).
+    val perms by produceState<List<com.endroid.latch.engine.PermRow>>(emptyList(), tick) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PermissionStatus.all(context) }
+    }
     var importText by remember { mutableStateOf("") }
     var showImport by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(settings.themeMode) }
@@ -987,7 +1007,7 @@ private fun SettingsScreen(
                         val n = RuleStore(context).importJson(importText)
                         onImported()
                         showImport = false
-                        onShowText("Import", "Added $n rule(s)")
+                        onShowText("Import", "Added $n rule(s), all switched off. Open each one to check it, then turn it on.")
                     }.onFailure {
                         onShowText("Import failed", it.message ?: "error")
                     }
@@ -1023,9 +1043,15 @@ private fun IntField(
     modifier: Modifier = Modifier.fillMaxWidth(),
     onChange: (Int) -> Unit,
 ) {
+    // Keep the raw text locally so the field can be cleared and retyped; only valid numbers reach the rule.
+    var text by remember(value) { mutableStateOf(value.toString()) }
     OutlinedTextField(
-        value = value.toString(),
-        onValueChange = { onChange(it.toIntOrNull() ?: value) },
+        value = text,
+        onValueChange = { t ->
+            val cleaned = t.filter { c -> c.isDigit() || c == '-' }
+            text = cleaned
+            cleaned.toIntOrNull()?.let(onChange)
+        },
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier,
