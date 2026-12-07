@@ -186,3 +186,72 @@ class BluetoothFilterTest {
         org.junit.Assert.assertFalse(RuleLogic.deviceMatches("car", null, null))
     }
 }
+
+class VariableExpansionTest {
+    private val id: (String) -> String = { it }
+
+    @org.junit.Test fun expandsKnownVariablesCaseInsensitively() {
+        val out = RuleLogic.expandVars("%Battery and %TIME", id) { if (it == "battery") "42" else "08:30" }
+        org.junit.Assert.assertEquals("42 and 08:30", out)
+    }
+
+    @org.junit.Test fun valuesAreNeverExpandedTwice() {
+        // A hostile SSID that spells another variable must stay literal text.
+        val out = RuleLogic.expandVars("%ssid %time", id) { if (it == "ssid") "%time" else "08:30" }
+        org.junit.Assert.assertEquals("%time 08:30", out)
+    }
+
+    @org.junit.Test fun unknownVariablesAndPlainTextAreUntouched() {
+        org.junit.Assert.assertEquals("100% sure %foo", RuleLogic.expandVars("100% sure %foo", id) { "x" })
+    }
+
+    @org.junit.Test fun resolverRunsOnlyForUsedVariables() {
+        val asked = mutableListOf<String>()
+        RuleLogic.expandVars("hello %day", id) { asked += it; "Mon" }
+        org.junit.Assert.assertEquals(listOf("day"), asked)
+    }
+
+    @org.junit.Test fun quotingAppliesToEveryValue() {
+        val out = RuleLogic.expandVars("echo %ssid", RuleLogic::shellQuote) { "a;reboot;" }
+        org.junit.Assert.assertEquals("echo 'a;reboot;'", out)
+    }
+}
+
+class RuleListHelpersTest {
+    @org.junit.Test fun relativeTimeBuckets() {
+        val now = 10_000_000L
+        org.junit.Assert.assertEquals("", RuleLogic.relativeTime(now, 0L))
+        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now - 10_000))
+        org.junit.Assert.assertEquals("5 min ago", RuleLogic.relativeTime(now, now - 5 * 60_000))
+        org.junit.Assert.assertEquals("3 h ago", RuleLogic.relativeTime(now, now - 3 * 3_600_000))
+        org.junit.Assert.assertEquals("2 d ago", RuleLogic.relativeTime(now, now - 2 * 86_400_000L))
+        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now + 5_000))
+    }
+
+    @org.junit.Test fun findByRefPrefersIdThenName() {
+        val items = listOf("a1" to "Work", "b2" to "Home", "c3" to "home")
+        val id: (Pair<String, String>) -> String = { it.first }
+        val name: (Pair<String, String>) -> String = { it.second }
+        org.junit.Assert.assertEquals("a1", RuleLogic.findByRef(items, "a1", id, name)?.first)
+        org.junit.Assert.assertEquals("a1", RuleLogic.findByRef(items, " work ", id, name)?.first)
+        org.junit.Assert.assertEquals("b2", RuleLogic.findByRef(items, "HOME", id, name)?.first)
+        org.junit.Assert.assertNull(RuleLogic.findByRef(items, "nope", id, name))
+        org.junit.Assert.assertNull(RuleLogic.findByRef(items, "  ", id, name))
+    }
+
+    @org.junit.Test fun queryNeedsEveryWord() {
+        val text = "Night mode time window dnd"
+        org.junit.Assert.assertTrue(RuleLogic.matchesQuery(text, ""))
+        org.junit.Assert.assertTrue(RuleLogic.matchesQuery(text, "night DND"))
+        org.junit.Assert.assertFalse(RuleLogic.matchesQuery(text, "night wifi"))
+    }
+
+    @org.junit.Test fun elevationAndOffSpellings() {
+        org.junit.Assert.assertTrue(RuleLogic.needsElevation(com.endroid.latch.data.ActionType.SHELL))
+        org.junit.Assert.assertFalse(RuleLogic.needsElevation(com.endroid.latch.data.ActionType.TOAST))
+        org.junit.Assert.assertTrue(RuleLogic.isOff(" Off "))
+        org.junit.Assert.assertTrue(RuleLogic.isOff("0"))
+        org.junit.Assert.assertFalse(RuleLogic.isOff("on"))
+        org.junit.Assert.assertFalse(RuleLogic.isOff(""))
+    }
+}

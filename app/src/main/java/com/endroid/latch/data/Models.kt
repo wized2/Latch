@@ -39,6 +39,8 @@ enum class ActionType {
     OPEN_APP_SETTINGS,
     OPEN_SYSTEM_SETTINGS,
     HTTP_GET,
+    ENABLE_RULE, DISABLE_RULE, RUN_RULE,
+    SET_PROFILE, PAUSE_AUTOMATION, SCREEN_TIMEOUT,
 }
 
 enum class RingerModeKind { NORMAL, VIBRATE, SILENT }
@@ -47,6 +49,8 @@ enum class ConditionType {
     NONE, WIFI_ON, WIFI_OFF, CHARGING, NOT_CHARGING,
     SCREEN_ON, SCREEN_OFF, BATTERY_BELOW, BATTERY_ABOVE,
     DAY_WEEKDAY, DAY_WEEKEND, POWER_SAVE_ON, POWER_SAVE_OFF,
+    AIRPLANE_ON, AIRPLANE_OFF, BLUETOOTH_ON, BLUETOOTH_OFF,
+    DEVICE_LOCKED, DEVICE_UNLOCKED, HEADPHONES_IN, HEADPHONES_OUT,
 }
 
 data class RuleAction(
@@ -85,6 +89,12 @@ data class RuleAction(
         ActionType.OPEN_APP_SETTINGS -> "App settings ${param.ifBlank { "self" }}"
         ActionType.OPEN_SYSTEM_SETTINGS -> "System settings"
         ActionType.HTTP_GET -> "HTTP GET ${param.take(24)}"
+        ActionType.ENABLE_RULE -> "Enable rule ${param.ifBlank { "?" }.take(20)}"
+        ActionType.DISABLE_RULE -> "Disable rule ${param.ifBlank { "?" }.take(20)}"
+        ActionType.RUN_RULE -> "Run rule ${param.ifBlank { "?" }.take(20)}"
+        ActionType.SET_PROFILE -> "Profile → ${param.ifBlank { "?" }.take(16)}"
+        ActionType.PAUSE_AUTOMATION -> if (param.lowercase() in setOf("off", "false", "0")) "Resume automation" else "Pause automation"
+        ActionType.SCREEN_TIMEOUT -> "Screen timeout ${param}s"
     }
 
     fun toJson() = JSONObject()
@@ -120,6 +130,7 @@ data class Rule(
     val lastFiredMs: Long = 0L,
     val conditionMode: String = "AND", // AND | OR when condition2 used
     val condition2: ConditionType = ConditionType.NONE,
+    val fireCount: Int = 0,
 ) {
     fun triggerSummary(): String {
         val base = when (trigger) {
@@ -155,7 +166,10 @@ data class Rule(
             TriggerType.DOCK_EVENT -> "Dock"
             TriggerType.SHUTDOWN -> "Shutdown"
         }
-        return if (condition == ConditionType.NONE) base else "$base + ${condition.name.lowercase()}"
+        val conds = listOf(condition, condition2).filter { it != ConditionType.NONE }
+        if (conds.isEmpty()) return base
+        val glue = if (conditionMode.equals("OR", ignoreCase = true)) " or " else " and "
+        return base + " + " + conds.joinToString(glue) { it.name.lowercase().replace('_', ' ') }
     }
 
     fun toJson() = JSONObject()
@@ -167,6 +181,7 @@ data class Rule(
         .put("cooldownSec", cooldownSec).put("notes", notes).put("tag", tag)
         .put("profileId", profileId).put("lastFiredMs", lastFiredMs)
         .put("conditionMode", conditionMode).put("condition2", condition2.name)
+        .put("fireCount", fireCount)
         .put("actions", JSONArray().also { a -> actions.forEach { a.put(it.toJson()) } })
 
     companion object {
@@ -193,6 +208,7 @@ data class Rule(
                 conditionMode = o.optString("conditionMode", "AND"),
                 condition2 = runCatching { ConditionType.valueOf(o.optString("condition2", "NONE")) }
                     .getOrDefault(ConditionType.NONE),
+                fireCount = o.optInt("fireCount", 0),
             )
         }
     }
