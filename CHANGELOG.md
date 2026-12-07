@@ -1,4 +1,28 @@
-## Unreleased
+## 0.9.0
+
+### Security
+- `%ssid`, `%profile` and the other variables are now shell-quoted in Shell actions, so a hostile Wi-Fi name like `a;reboot;` can no longer run commands
+- Imported rules arrive switched off, and a bad entry in the file skips only that rule
+- The Plugin API "run rule" and the exact-alarm path now respect Pause, profile, conditions and cooldown
+- Backups are off (`allowBackup=false`) so rules, shell commands and URLs never leave the device through cloud backup
+
+### Fixes
+- Saving, toggling or editing a rule no longer re-fires other rules (a Wi-Fi rule could recurse until the app crashed)
+- One unreadable rule can no longer wipe every rule; rules are written atomically and a copy of an unreadable file is kept
+- Edits from the screen, widget and engine can no longer overwrite each other (one lock for the rules file)
+- A timed-out Shizuku command is no longer run again up to 4 times; Shell actions now log their exit code and output
+- Daily-time rules fire once, not twice
+- Wi-Fi connect no longer fires twice; "App removed/installed" no longer fires on every app update
+- "App opened" no longer re-fires for dialogs, the keyboard or other windows inside the same app
+- Speak (TTS) actually speaks and releases the engine
+- Same rule can't run twice at once, and a short minimum gap stops rules that trigger themselves
+- Settings no longer freezes while it checks root access
+- Number fields can be cleared and retyped; the profile picker lists your own profiles
+- The rule list says "paused" when automation is paused
+
+### New
+- HTTP GET actions expand `%battery`, `%ssid`, `%time`, `%date` and `%profile` (URL-encoded)
+- Share button on exported rules and other text dialogs
 
 ### Editor
 - Day-of-week rules use day chips and a time field instead of a raw bitmask number

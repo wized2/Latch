@@ -102,4 +102,22 @@ object RuleLogic {
         if (p <= 0) return 1
         return (p * 255 / 100).coerceIn(1, 255)
     }
+
+    /** Single-quotes [s] so it is one inert word in `sh -c`, whatever it contains (SSIDs are attacker-controlled). */
+    fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    /** Percent-encodes [s] for use inside a URL query/path. */
+    fun urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    /**
+     * Hard floor between two fires of the same rule, whatever its own cooldown says. Clock-style triggers
+     * are reached by two paths (exact alarm and minute tick), so they get a full minute; everything else
+     * gets a short floor that breaks self-triggering loops such as "Wi-Fi off" rules that toggle Wi-Fi.
+     */
+    fun minGapSec(trigger: com.endroid.latch.data.TriggerType): Int = when (trigger) {
+        com.endroid.latch.data.TriggerType.TIME_DAILY,
+        com.endroid.latch.data.TriggerType.TIME_WINDOW,
+        com.endroid.latch.data.TriggerType.DAY_OF_WEEK -> 60
+        else -> 2
+    }
 }

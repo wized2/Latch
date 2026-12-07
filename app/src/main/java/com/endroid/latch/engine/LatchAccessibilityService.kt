@@ -36,16 +36,31 @@ class LatchAccessibilityService : AccessibilityService() {
         if (pkg.isEmpty()) return
         // Ignore our own UI noise
         if (pkg == packageName) return
-        val needs = RuleStore(this).load().any {
-            it.enabled && it.trigger == TriggerType.APP_OPENED && it.triggerParam.isNotBlank()
-        }
-        if (!needs) return
+        // Keyboards, the status bar and the like are not "opening an app" and must not reset the last app.
+        if (pkg == "com.android.systemui" || pkg == "android" ||
+            pkg.contains("inputmethod", ignoreCase = true) || pkg.contains("keyboard", ignoreCase = true)
+        ) return
         val now = System.currentTimeMillis()
-        if (pkg == lastPkg && now - lastAt < 400L) return
+        // Reading rules.json on every window event is wasteful; refresh the answer every few seconds.
+        if (now - needsAt > 5_000L) {
+            needsValue = RuleStore(this).load().any {
+                it.enabled && it.trigger == TriggerType.APP_OPENED && it.triggerParam.isNotBlank()
+            }
+            needsAt = now
+        }
+        if (!needsValue) {
+            lastPkg = pkg
+            return
+        }
+        // Dialogs and activity changes inside the same app are not a new launch.
+        if (pkg == lastPkg) return
         lastPkg = pkg
         lastAt = now
         RuleEngine.onAppOpened(applicationContext, pkg)
     }
+
+    private var needsAt = 0L
+    private var needsValue = false
 
     override fun onInterrupt() {}
 
