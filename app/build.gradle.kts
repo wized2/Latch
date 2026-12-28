@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         versionCode = 12
         versionName = "0.7.0"
-        resourceConfigurations += listOf("en", "es", "de")
+        resourceConfigurations += listOf("en", "es", "de", "pt-rBR")
         buildConfigField("String", "VERSION_NAME", "\"${defaultConfig.versionName}\"")
     }
 
