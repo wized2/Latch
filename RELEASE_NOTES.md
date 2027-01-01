@@ -1,13 +1,7 @@
-# Latch 0.8.0
+# Latch 0.11.0
 
-## Security
-- Shell-injection fix for the force-stop action (package names are validated)
-- Plugin API switch is now enforced
-- HTTP GET action: http(s) only, host-only logging
-
-## Reliability
-- Shell / su timeouts that actually fire
-- Cached su probe
-
-## Docs
-- README privacy section now matches the manifest (INTERNET is used only by HTTP GET)
+### New
+- **Brazilian Portuguese** for notifications, the widget and the accessibility service (thanks @guirbmuller)
+- **Spanish** translation of those strings is now complete
+- **Import** accepts recipe files (`{"rules": [...]}`) as well as exported rule lists; imported rules still arrive switched off
+- New recipes: Bedtime wind-down, Car Bluetooth and Commute music
