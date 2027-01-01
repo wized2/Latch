@@ -45,11 +45,11 @@ object RuleEngine {
     }
 
     private fun cooldownOk(context: Context, rule: Rule): Boolean {
-        if (rule.cooldownSec <= 0) return true
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val last = prefs.getLong("cd_${rule.id}", 0L)
         val now = System.currentTimeMillis()
-        if (!RuleLogic.cooldownOk(rule.cooldownSec, last, now)) return false
+        val sec = maxOf(rule.cooldownSec, RuleLogic.minGapSec(rule.trigger))
+        if (!RuleLogic.cooldownOk(sec, last, now)) return false
         prefs.edit().putLong("cd_${rule.id}", now).apply()
         return true
     }
@@ -90,7 +90,7 @@ object RuleEngine {
             if (!Conditions.holds(context, rule)) return@forEach
             if (!cooldownOk(context, rule)) return@forEach
             prefs.edit().putBoolean("bat_latched_${rule.id}", true).apply()
-            run(context, rule)
+            fireRule(context, settings, rule)
         }
     }
 
@@ -136,8 +136,10 @@ object RuleEngine {
         } else fire(context, TriggerType.WIFI_DISCONNECTED)
     }
 
-    fun onBluetooth(context: Context, connected: Boolean) =
-        fire(context, if (connected) TriggerType.BLUETOOTH_CONNECTED else TriggerType.BLUETOOTH_DISCONNECTED)
+    fun onBluetooth(context: Context, connected: Boolean, name: String? = null, address: String? = null) {
+        val type = if (connected) TriggerType.BLUETOOTH_CONNECTED else TriggerType.BLUETOOTH_DISCONNECTED
+        match(context) { it.trigger == type && RuleLogic.deviceMatches(it.triggerParam, name, address) }
+    }
 
     fun onScreen(context: Context, on: Boolean) =
         fire(context, if (on) TriggerType.SCREEN_ON else TriggerType.SCREEN_OFF)
@@ -219,44 +221,69 @@ object RuleEngine {
                 settings.appendWhy("SKIP ${rule.name}: cooldown ${rule.cooldownSec}s")
                 continue
             }
-            try {
-                val store = RuleStore(context)
-                val now = System.currentTimeMillis()
-                store.save(store.load().map {
-                    if (it.id == rule.id) it.copy(lastFiredMs = now) else it
-                })
-            } catch (_: Exception) { }
-            if (settings.hapticOnFire) {
-                try {
-                    @Suppress("DEPRECATION")
-                    val vib = context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-                    if (android.os.Build.VERSION.SDK_INT >= 26) {
-                        vib?.vibrate(android.os.VibrationEffect.createOneShot(40, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
-                    } else {
-                        @Suppress("DEPRECATION")
-                        vib?.vibrate(40)
-                    }
-                } catch (_: Exception) { }
-            }
-            settings.appendLog("FIRE ${rule.name}")
-            run(context, rule)
+            fireRule(context, settings, rule)
         }
+    }
+
+    /** Records the fire (count, time, log, haptic tick) and starts the rule's actions. */
+    private fun fireRule(context: Context, settings: SettingsStore, rule: Rule) {
+        try {
+            RuleStore(context).markFired(rule.id, System.currentTimeMillis())
+        } catch (_: Exception) { }
+        if (settings.hapticOnFire) {
+            try {
+                @Suppress("DEPRECATION")
+                val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= 26) {
+                    vib?.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vib?.vibrate(40)
+                }
+            } catch (_: Exception) { }
+        }
+        settings.appendLog("FIRE ${rule.name}")
+        run(context, rule)
+    }
+
+    /** Rules whose actions are still running; a rule never runs twice at once. */
+    private val running: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Runs [rule] only if automation is not paused, the rule is enabled, its profile is active and its
+     * condition and cooldown allow it. Used by entry points that name a rule directly (exact alarm, plugin API).
+     */
+    fun runChecked(context: Context, rule: Rule) {
+        val settings = SettingsStore(context)
+        if (!rule.enabled || settings.automationPaused) return
+        if (rule.profileId.isNotBlank() && rule.profileId != "default" && rule.profileId != settings.activeProfileId) return
+        if (!Conditions.holds(context, rule)) return
+        if (!cooldownOk(context, rule)) return
+        fireRule(context, settings, rule)
     }
 
     fun run(context: Context, rule: Rule) {
         ensureChannel(context)
         val settings = SettingsStore(context)
+        if (!running.add(rule.id)) {
+            settings.appendLog("SKIP ${rule.name}: still running")
+            return
+        }
         settings.appendLog("RUN ${rule.name}")
         val preferShizuku = settings.preferShizuku
         val allowSu = settings.elevatedShell
         thread(name = "latch-${rule.id.take(6)}") {
-            for (action in rule.actions) {
-                try {
-                    execute(context, rule, action, preferShizuku, allowSu)
-                } catch (e: Exception) {
-                    Log.w(TAG, "action ${action.type}", e)
-                    settings.appendLog("ERR ${action.type}: ${e.message}")
+            try {
+                for (action in rule.actions) {
+                    try {
+                        execute(context, rule, action, preferShizuku, allowSu)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "action ${action.type}", e)
+                        settings.appendLog("ERR ${action.type}: ${e.message}")
+                    }
                 }
+            } finally {
+                running.remove(rule.id)
             }
         }
     }
@@ -274,14 +301,14 @@ object RuleEngine {
                 if (ms > 0) Thread.sleep(ms)
             }
             ActionType.TOAST -> {
-                val msg = Variables.expand(context, action.text).ifBlank { rule.name }
+                val msg = Variables.expand(context, action.text, ruleName = rule.name).ifBlank { rule.name }
                 android.os.Handler(context.mainLooper).post {
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
             ActionType.NOTIFY -> {
-                val title = Variables.expand(context, action.title).ifBlank { rule.name }
-                val body = Variables.expand(context, action.text).ifBlank { rule.triggerSummary() }
+                val title = Variables.expand(context, action.title, ruleName = rule.name).ifBlank { rule.name }
+                val body = Variables.expand(context, action.text, ruleName = rule.name).ifBlank { rule.triggerSummary() }
                 val notif = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_latch)
                     .setContentTitle(title).setContentText(body)
@@ -310,7 +337,7 @@ object RuleEngine {
                 }
             }
             ActionType.OPEN_URL -> {
-                val url = Variables.expand(context, action.param.trim().ifBlank { action.text.trim() })
+                val url = Variables.expand(context, action.param.trim().ifBlank { action.text.trim() }, ruleName = rule.name)
                 if (url.isNotEmpty()) {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -347,9 +374,15 @@ object RuleEngine {
                 }
             }
             ActionType.SHELL -> {
-                val cmd = Variables.expand(context, action.param.trim().ifBlank { action.text.trim() })
+                // Variables are shell-quoted: an SSID like `a;reboot;` must stay data, not become commands.
+                val cmd = Variables.expand(
+                    context, action.param.trim().ifBlank { action.text.trim() }, Variables.Quote.SHELL, rule.name,
+                )
                 if (cmd.isEmpty()) return
-                Elevated.runShell(cmd, preferShizuku, allowSu)
+                val (code, out) = Elevated.runShell(cmd, preferShizuku, allowSu)
+                SettingsStore(context).appendLog(
+                    if (code == 0) "SHELL ok" else "SHELL exit $code${out.trim().take(80).let { if (it.isEmpty()) "" else ": $it" }}"
+                )
             }
             ActionType.PLUGIN_BROADCAST -> {
                 if (!SettingsStore(context).pluginApiEnabled) return
@@ -381,7 +414,7 @@ object RuleEngine {
                 }
             }
             ActionType.CLIPBOARD -> {
-                val clipText = Variables.expand(context, action.text)
+                val clipText = Variables.expand(context, action.text, ruleName = rule.name)
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(
                     android.content.ClipData.newPlainText("latch", clipText.ifBlank { action.param }),
@@ -446,13 +479,25 @@ object RuleEngine {
                 }
             }
             ActionType.SPEAK_TTS -> {
-                val say = action.text.ifBlank { action.param }.ifBlank { rule.name }
-                android.os.Handler(context.mainLooper).post {
+                val say = Variables.expand(context, action.text.ifBlank { action.param }, ruleName = rule.name).ifBlank { rule.name }
+                val app = context.applicationContext
+                android.os.Handler(app.mainLooper).post {
                     try {
-                        val tts = android.speech.tts.TextToSpeech(context) { st ->
-                            /* engine ready async; best-effort */
+                        var tts: android.speech.tts.TextToSpeech? = null
+                        tts = android.speech.tts.TextToSpeech(app) { st ->
+                            val engine = tts
+                            if (engine == null || st != android.speech.tts.TextToSpeech.SUCCESS) {
+                                engine?.shutdown()
+                            } else {
+                                engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                                    override fun onStart(utteranceId: String?) {}
+                                    override fun onDone(utteranceId: String?) { engine.shutdown() }
+                                    @Deprecated("Deprecated in Java")
+                                    override fun onError(utteranceId: String?) { engine.shutdown() }
+                                })
+                                engine.speak(say, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "latch")
+                            }
                         }
-                        tts.speak(say, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "latch")
                     } catch (_: Exception) { }
                 }
             }
@@ -469,22 +514,72 @@ object RuleEngine {
                     Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
+            ActionType.ENABLE_RULE, ActionType.DISABLE_RULE -> {
+                val store = RuleStore(context)
+                val target = RuleLogic.findByRef(store.load(), action.param, { it.id }, { it.name })
+                if (target == null) {
+                    SettingsStore(context).appendLog("ERR ${action.type}: no rule \"${action.param.take(30)}\"")
+                } else {
+                    store.setEnabled(target.id, action.type == ActionType.ENABLE_RULE, evaluate = false)
+                    SettingsStore(context).appendLog("${action.type} ${target.name}")
+                }
+            }
+            ActionType.RUN_RULE -> {
+                val target = RuleLogic.findByRef(RuleStore(context).load(), action.param, { it.id }, { it.name })
+                if (target == null) SettingsStore(context).appendLog("ERR RUN_RULE: no rule \"${action.param.take(30)}\"")
+                else if (target.id != rule.id) runChecked(context, target)
+            }
+            ActionType.SET_PROFILE -> {
+                val settings = SettingsStore(context)
+                val target = RuleLogic.findByRef(
+                    com.endroid.latch.data.ProfileStore(context).load(), action.param, { it.id }, { it.name },
+                )
+                if (target == null) {
+                    settings.appendLog("ERR SET_PROFILE: no profile \"${action.param.take(30)}\"")
+                } else {
+                    settings.activeProfileId = target.id
+                    settings.appendLog("Profile → ${target.name}")
+                }
+            }
+            ActionType.PAUSE_AUTOMATION -> {
+                val settings = SettingsStore(context)
+                settings.automationPaused = !RuleLogic.isOff(action.param)
+                settings.appendLog(if (settings.automationPaused) "Automation paused" else "Automation resumed")
+            }
+            ActionType.SCREEN_TIMEOUT -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) {
+                    SettingsStore(context).appendLog("ERR screen timeout: enable Modify system settings")
+                    return
+                }
+                val sec = action.param.toIntOrNull()?.coerceIn(15, 1800) ?: return
+                try {
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, sec * 1000)
+                } catch (e: Exception) {
+                    SettingsStore(context).appendLog("ERR screen timeout: ${e.message}")
+                }
+            }
             ActionType.HTTP_GET -> {
-                val url = action.param.trim().ifBlank { action.text.trim() }
-                if (url.startsWith("http")) {
+                val url = Variables.expand(context, action.param.trim().ifBlank { action.text.trim() }, Variables.Quote.URL, rule.name)
+                if (RuleLogic.isHttpUrl(url)) {
+                    val app = context.applicationContext
                     thread {
+                        var c: java.net.HttpURLConnection? = null
                         try {
-                            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                            c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                             c.connectTimeout = 8000
                             c.readTimeout = 8000
                             c.requestMethod = "GET"
                             val code = c.responseCode
-                            SettingsStore(context).appendLog("HTTP $code $url")
-                            c.disconnect()
+                            // Host only: query strings often carry tokens.
+                            SettingsStore(app).appendLog("HTTP $code ${RuleLogic.hostForLog(url)}")
                         } catch (e: Exception) {
-                            SettingsStore(context).appendLog("HTTP ERR ${e.message}")
+                            SettingsStore(app).appendLog("HTTP ERR ${RuleLogic.hostForLog(url)}: ${e.javaClass.simpleName}")
+                        } finally {
+                            c?.disconnect()
                         }
                     }
+                } else {
+                    SettingsStore(context).appendLog("HTTP skipped: not an http(s) URL")
                 }
             }
         }

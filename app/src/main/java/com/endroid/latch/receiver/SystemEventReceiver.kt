@@ -23,10 +23,13 @@ class SystemEventReceiver : BroadcastReceiver() {
             Intent.ACTION_DOCK_EVENT -> RuleEngine.fireType(app, TriggerType.DOCK_EVENT)
             Intent.ACTION_SHUTDOWN -> RuleEngine.fireType(app, TriggerType.SHUTDOWN)
             Intent.ACTION_PACKAGE_ADDED -> {
+                // An update sends REMOVED then ADDED with EXTRA_REPLACING; that is not an install.
+                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
                 val pkg = intent.data?.schemeSpecificPart.orEmpty()
                 RuleEngine.onPackageEvent(app, TriggerType.PACKAGE_ADDED, pkg)
             }
             Intent.ACTION_PACKAGE_REMOVED -> {
+                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
                 val pkg = intent.data?.schemeSpecificPart.orEmpty()
                 RuleEngine.onPackageEvent(app, TriggerType.PACKAGE_REMOVED, pkg)
             }

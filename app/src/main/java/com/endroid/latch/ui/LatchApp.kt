@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,12 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -48,6 +51,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,16 +62,21 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.endroid.latch.BuildConfig
@@ -79,11 +91,13 @@ import com.endroid.latch.data.ThemeMode
 import com.endroid.latch.data.ProfileStore
 import com.endroid.latch.data.Profile
 import com.endroid.latch.data.TriggerType
+import com.endroid.latch.engine.RuleLogic
 import com.endroid.latch.engine.AppWatchService
 import com.endroid.latch.engine.Elevated
 import com.endroid.latch.engine.PermissionStatus
 import com.endroid.latch.engine.RuleEngine
 import com.endroid.latch.engine.WifiHelper
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 private sealed class Screen {
@@ -101,8 +115,16 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
     var ruleQuery by remember { mutableStateOf("") }
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
     var dialogText by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<Rule?>(null) }
     var dialogTitle by remember { mutableStateOf("") }
+    var tagFilter by remember { mutableStateOf<String?>(null) }
+    var sortRecent by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pauseTick by remember { mutableIntStateOf(0) }
+    val settings = remember { SettingsStore(context) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    // Rules that need Shizuku/root get a warning on their card when neither is available.
+    val elevatedOk = remember { Elevated.shizukuAvailable() || settings.elevatedShell }
 
     fun reload() {
         rules = store.load()
@@ -118,18 +140,47 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         ) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    // Re-read on every recomposition so a timed pause that ends (or a tile toggle) shows up; pauseTick forces one.
+    val paused = pauseTick.let { settings.automationPaused }
+
     when (val s = screen) {
         Screen.List -> Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("Latch") },
+                    title = { Text(if (paused) "Latch · paused" else "Latch") },
                     actions = {
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (paused) {
+                                    DropdownMenuItem(
+                                        text = { Text("Resume automation") },
+                                        onClick = { settings.automationPaused = false; pauseTick++; menuOpen = false },
+                                    )
+                                } else {
+                                    listOf("Pause for 1 hour" to 3_600_000L, "Pause for 8 hours" to 28_800_000L)
+                                        .forEach { (label, ms) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label) },
+                                                onClick = { settings.pauseForMs(ms); pauseTick++; menuOpen = false },
+                                            )
+                                        }
+                                    DropdownMenuItem(
+                                        text = { Text("Pause until resumed") },
+                                        onClick = { settings.automationPaused = true; pauseTick++; menuOpen = false },
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { screen = Screen.Settings }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings")
                         }
                     },
                 )
             },
+            snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
                 FloatingActionButton(onClick = { screen = Screen.Edit(null) }) {
                     Icon(Icons.Default.Add, contentDescription = "Add")
@@ -138,15 +189,16 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         ) { padding ->
             if (rules.isEmpty()) {
                 Column(
-                    Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    Modifier.fillMaxSize().padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("No rules yet", style = MaterialTheme.typography.titleMedium)
+                    Text("No rules yet", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Create a rule or import a recipe. Automation stays on-device — no account, no cloud.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = { screen = Screen.Edit(null) }) { Text("Create rule") }
@@ -184,6 +236,38 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                                 RuleAction(ActionType.TOAST, text = "Charging"),
                             ),
                         ),
+                        Rule(
+                            name = "Night mode",
+                            trigger = TriggerType.TIME_WINDOW,
+                            triggerValue = 22, triggerValue2 = 0, triggerParam = "07:00",
+                            actions = listOf(
+                                RuleAction(ActionType.DND_MODE, param = "on"),
+                                RuleAction(ActionType.SET_BRIGHTNESS, param = "20"),
+                            ),
+                        ),
+                        Rule(
+                            name = "Weekday morning hello",
+                            trigger = TriggerType.DAY_OF_WEEK,
+                            triggerValue = 0b0111110, triggerValue2 = 7 * 60 + 30,
+                            actions = listOf(
+                                RuleAction(ActionType.NOTIFY, title = "Good morning", text = "It is %day, battery %battery%"),
+                            ),
+                        ),
+                        Rule(
+                            name = "Bluetooth → start music",
+                            trigger = TriggerType.BLUETOOTH_CONNECTED,
+                            actions = listOf(
+                                RuleAction(ActionType.MEDIA_VOLUME, param = "60"),
+                                RuleAction(ActionType.MEDIA_PLAY_PAUSE),
+                            ),
+                        ),
+                        Rule(
+                            name = "Storage low alert",
+                            trigger = TriggerType.STORAGE_LOW,
+                            actions = listOf(
+                                RuleAction(ActionType.NOTIFY, title = "Storage is low", text = "Free some space (%date)"),
+                            ),
+                        ),
                     )
                     templates.forEach { tmpl ->
                         OutlinedButton(
@@ -194,15 +278,45 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                 }
             } else {
                 val q = ruleQuery.trim()
-                val visible = remember(rules, q) {
-                    val base = if (q.isEmpty()) rules
-                    else rules.filter {
-                        it.name.contains(q, ignoreCase = true) ||
-                            it.trigger.name.contains(q, ignoreCase = true)
+                val tags = remember(rules) {
+                    rules.map { it.tag.trim() }.filter { it.isNotEmpty() }.distinct().sortedBy { it.lowercase() }
+                }
+                val activeTag = tagFilter?.takeIf { it in tags }
+                val visible = remember(rules, q, activeTag, sortRecent) {
+                    val order = if (sortRecent) {
+                        compareByDescending<Rule> { it.enabled }.thenByDescending { it.lastFiredMs }.thenBy { it.name.lowercase() }
+                    } else {
+                        compareByDescending<Rule> { it.enabled }.thenBy { it.name.lowercase() }
                     }
-                    base.sortedWith(compareByDescending<Rule> { it.enabled }.thenBy { it.name.lowercase() })
+                    rules.filter { r ->
+                        (activeTag == null || r.tag.trim() == activeTag) &&
+                            RuleLogic.matchesQuery(
+                                listOf(r.name, r.tag, r.notes, r.trigger.name, r.triggerSummary())
+                                    .plus(r.actions.map { it.summary() }).joinToString(" "),
+                                q,
+                            )
+                    }.sortedWith(order)
                 }
                 Column(Modifier.padding(padding)) {
+                    if (paused) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val until = settings.pausedUntilMs
+                                Text(
+                                    if (until > System.currentTimeMillis()) {
+                                        "Automation paused until " +
+                                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(until))
+                                    } else "Automation is paused",
+                                    Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                                TextButton(onClick = { settings.automationPaused = false; pauseTick++ }) { Text("Resume") }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = ruleQuery,
                         onValueChange = { ruleQuery = it },
@@ -211,8 +325,22 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         singleLine = true,
                         label = { Text("Search rules") },
-                        placeholder = { Text("Name or trigger") },
+                        placeholder = { Text("Name, tag, trigger or action") },
                     )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(selected = activeTag == null, onClick = { tagFilter = null }, label = { Text("All (${rules.size})") })
+                        tags.forEach { t ->
+                            FilterChip(
+                                selected = activeTag == t,
+                                onClick = { tagFilter = if (activeTag == t) null else t },
+                                label = { Text(t) },
+                            )
+                        }
+                        FilterChip(selected = sortRecent, onClick = { sortRecent = !sortRecent }, label = { Text("Recent first") })
+                    }
                     if (visible.isEmpty()) {
                         Column(Modifier.padding(24.dp)) {
                             Text(
@@ -233,7 +361,17 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                                     rule = rule,
                                     onToggle = { store.setEnabled(rule.id, it); reload() },
                                     onClick = { screen = Screen.Edit(rule) },
-                                    onDelete = { pendingDelete = rule },
+                                    onDelete = {
+                                        store.delete(rule.id)
+                                        reload()
+                                        scope.launch {
+                                            val res = snackbar.showSnackbar(
+                                                "Deleted “${rule.name}”", actionLabel = "Undo", duration = SnackbarDuration.Long,
+                                            )
+                                            if (res == SnackbarResult.ActionPerformed) { store.upsert(rule); reload() }
+                                        }
+                                    },
+                                    needsElevation = !elevatedOk && rule.actions.any { RuleLogic.needsElevation(it.type) },
                                     onRun = { RuleEngine.run(context, rule) },
                                     onDuplicate = { store.duplicate(rule.id); reload() },
                                 )
@@ -256,28 +394,6 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
         )
     }
 
-    
-    pendingDelete?.let { rule ->
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("Delete rule?") },
-            text = {
-                Text("Delete “${rule.name}”? This cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        store.delete(rule.id)
-                        pendingDelete = null
-                        reload()
-                    },
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
-            },
-        )
-    }
 
     dialogText?.let { text ->
         AlertDialog(
@@ -290,6 +406,16 @@ fun LatchApp(onThemeChanged: () -> Unit = {}) {
                 )
             },
             confirmButton = { TextButton(onClick = { dialogText = null }) { Text("Close") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, dialogTitle)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(send, "Share")) }
+                }) { Text("Share") }
+            },
         )
     }
 }
@@ -302,6 +428,7 @@ private fun RuleCard(
     onDelete: () -> Unit,
     onRun: () -> Unit,
     onDuplicate: () -> Unit = {},
+    needsElevation: Boolean = false,
 ) {
     Card(
         onClick = onClick,
@@ -309,15 +436,34 @@ private fun RuleCard(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(rule.name, style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f).alpha(if (rule.enabled) 1f else 0.6f)) {
+                Text(rule.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(rule.triggerSummary(), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (rule.actions.isNotEmpty()) {
                     Text(
                         rule.actions.joinToString(" → ") { it.summary() },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val last = RuleLogic.relativeTime(System.currentTimeMillis(), rule.lastFiredMs)
+                Text(
+                    when {
+                        rule.fireCount > 0 -> "Fired ${rule.fireCount}× · $last"
+                        last.isNotEmpty() -> "Last fired $last"
+                        else -> "Never fired"
+                    } + if (rule.tag.isNotBlank()) " · #${rule.tag.trim()}" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (needsElevation) {
+                    Text(
+                        "⚠ Needs Shizuku or root for some actions",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }
@@ -328,7 +474,7 @@ private fun RuleCard(
                 Icon(Icons.Default.Add, contentDescription = "Duplicate rule")
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                Icon(Icons.Default.Delete, contentDescription = "Delete rule", tint = MaterialTheme.colorScheme.error)
             }
             Switch(
                 checked = rule.enabled,
@@ -341,7 +487,7 @@ private fun RuleCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
@@ -380,7 +526,22 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
         ) {
             OutlinedTextField(name, { name = it }, label = { Text("Name") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
-            EnumDropdown("When", TriggerType.entries, trigger) { trigger = it }
+            EnumDropdown("When", TriggerType.entries, trigger) { picked ->
+                if (picked != trigger) {
+                    trigger = picked
+                    // Reset the trigger fields so values typed for another trigger do not leak
+                    // (e.g. a battery 20 becoming a day mask that fires at midnight).
+                    triggerParam = ""
+                    when (picked) {
+                        TriggerType.BATTERY_BELOW -> { value = 20; value2 = 0 }
+                        TriggerType.BATTERY_ABOVE -> { value = 80; value2 = 0 }
+                        TriggerType.TIME_DAILY -> { value = 8; value2 = 0 }
+                        TriggerType.TIME_WINDOW -> { value = 22; value2 = 0; triggerParam = "06:00" }
+                        TriggerType.DAY_OF_WEEK -> { value = 0b0111110; value2 = 8 * 60 }
+                        else -> { value = 0; value2 = 0 }
+                    }
+                }
+            }
             when (trigger) {
                 TriggerType.BATTERY_BELOW, TriggerType.BATTERY_ABOVE -> {
                     Text("Battery threshold: $value%", style = MaterialTheme.typography.labelLarge)
@@ -402,6 +563,8 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                     }
                     OutlinedTextField(triggerParam, { triggerParam = it },
                         label = { Text("End HH:MM") }, placeholder = { Text("22:00") },
+                        isError = !RuleLogic.isClockTime(triggerParam),
+                        supportingText = { if (!RuleLogic.isClockTime(triggerParam)) Text("Use 24-hour time, e.g. 06:30") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
                 }
                 TriggerType.WIFI_SSID -> {
@@ -425,22 +588,52 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                         )
                     }
                 }
-                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED ->
+                TriggerType.APP_OPENED, TriggerType.CUSTOM_BROADCAST, TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED,
+                TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED ->
                     OutlinedTextField(triggerParam, { triggerParam = it },
                         label = {
                             Text(when (trigger) {
                                     TriggerType.APP_OPENED -> "App package name"
                                     TriggerType.PACKAGE_ADDED, TriggerType.PACKAGE_REMOVED -> "Package filter (empty = any)"
+                                    TriggerType.BLUETOOTH_CONNECTED, TriggerType.BLUETOOTH_DISCONNECTED -> "Device name or address (empty = any)"
                                     else -> "Broadcast action string"
                                 })
                         },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
-                TriggerType.DAY_OF_WEEK ->
-                    IntField("Day bitmask (Sun=1 …)", value) { value = it }
+                TriggerType.DAY_OF_WEEK -> {
+                    Text("Days: ${RuleLogic.dayNames(value)}", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Calendar bit order: Sun = bit 0 … Sat = bit 6; shown Monday first.
+                        listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 0 to "Sun")
+                            .forEach { (bit, label) ->
+                                val on = (value shr bit) and 1 == 1
+                                FilterChip(
+                                    selected = on,
+                                    onClick = { value = value xor (1 shl bit) },
+                                    label = { Text(label) },
+                                )
+                            }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IntField("Hour", (value2.coerceAtLeast(0)) / 60, Modifier.weight(1f)) {
+                            value2 = it.coerceIn(0, 23) * 60 + value2.coerceAtLeast(0) % 60
+                        }
+                        IntField("Minute", (value2.coerceAtLeast(0)) % 60, Modifier.weight(1f)) {
+                            value2 = value2.coerceAtLeast(0) / 60 * 60 + it.coerceIn(0, 59)
+                        }
+                    }
+                }
                 else -> Unit
             }
 
-            EnumStringDropdown("Profile", listOf("default", "home", "work", "sleep"), profileId) { profileId = it }
+            val profileCtx = LocalContext.current
+            val profileChoices = remember(profileId) {
+                (listOf("default") + ProfileStore(profileCtx).load().map { it.id } + profileId).distinct()
+            }
+            EnumStringDropdown("Profile", profileChoices, profileId) { profileId = it }
             EnumDropdown("Condition A", ConditionType.entries, condition) { condition = it }
             EnumDropdown("Condition B", ConditionType.entries, condition2) { condition2 = it }
             EnumStringDropdown("A/B logic", listOf("AND", "OR"), conditionMode) { conditionMode = it }
@@ -482,9 +675,11 @@ private fun EditRuleScreen(initial: Rule?, onBack: () -> Unit, onSave: (Rule) ->
                             actions = actions, cooldownSec = cooldown, notes = notes, tag = tag,
                             profileId = profileId, conditionMode = conditionMode, condition2 = condition2,
                             lastFiredMs = initial?.lastFiredMs ?: 0L,
+                            fireCount = initial?.fireCount ?: 0,
                         ),
                     )
                 },
+                enabled = trigger != TriggerType.TIME_WINDOW || RuleLogic.isClockTime(triggerParam),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Save rule") }
         }
@@ -611,6 +806,30 @@ private fun ActionEditor(
                         label = { Text("URL to request (GET)") },
                         placeholder = { Text("https://…") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
+                ActionType.ENABLE_RULE, ActionType.DISABLE_RULE, ActionType.RUN_RULE ->
+                    OutlinedTextField(action.param, { onChange(action.copy(param = it)) },
+                        label = { Text("Name of the other rule") },
+                        supportingText = { Text("Matches the rule name, ignoring case") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                ActionType.SET_PROFILE -> {
+                    val ctx = LocalContext.current
+                    val ids = remember { ProfileStore(ctx).load().map { it.id } }
+                    EnumStringDropdown("Switch to profile", ids, action.param.ifBlank { "choose…" }) {
+                        onChange(action.copy(param = it))
+                    }
+                }
+                ActionType.PAUSE_AUTOMATION ->
+                    EnumStringDropdown("Automation", listOf("on", "off"), action.param.ifBlank { "on" }) {
+                        onChange(action.copy(param = it))
+                    }
+                ActionType.SCREEN_TIMEOUT -> {
+                    val v = action.param.toIntOrNull()?.coerceIn(15, 600) ?: 60
+                    Text("Screen timeout: ${v}s", style = MaterialTheme.typography.labelLarge)
+                    Slider(value = v.toFloat(),
+                        onValueChange = { onChange(action.copy(param = it.toInt().coerceIn(15, 600).toString())) },
+                        valueRange = 15f..600f)
+                    Text("Needs Modify system settings", style = MaterialTheme.typography.bodySmall)
+                }
                 ActionType.SKIP_TO_NEXT, ActionType.MEDIA_PREV, ActionType.MEDIA_PLAY_PAUSE,
                 ActionType.OPEN_SYSTEM_SETTINGS ->
                     Text("No extra options — runs as soon as the rule fires.",
@@ -635,7 +854,10 @@ private fun SettingsScreen(
     var plugin by remember { mutableStateOf(settings.pluginApiEnabled) }
     var logRuns by remember { mutableStateOf(settings.logRuns) }
     var tick by remember { mutableIntStateOf(0) }
-    val perms = remember(tick) { PermissionStatus.all(context) }
+    // su / Shizuku probes can block, so they run off the main thread (Settings used to freeze on open).
+    val perms by produceState<List<com.endroid.latch.engine.PermRow>>(emptyList(), tick) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PermissionStatus.all(context) }
+    }
     var importText by remember { mutableStateOf("") }
     var showImport by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(settings.themeMode) }
@@ -938,7 +1160,7 @@ private fun SettingsScreen(
                         val n = RuleStore(context).importJson(importText)
                         onImported()
                         showImport = false
-                        onShowText("Import", "Added $n rule(s)")
+                        onShowText("Import", "Added $n rule(s), all switched off. Open each one to check it, then turn it on.")
                     }.onFailure {
                         onShowText("Import failed", it.message ?: "error")
                     }
@@ -951,9 +1173,9 @@ private fun SettingsScreen(
 
 @Composable
 private fun SettingSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title)
+    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -974,9 +1196,15 @@ private fun IntField(
     modifier: Modifier = Modifier.fillMaxWidth(),
     onChange: (Int) -> Unit,
 ) {
+    // Keep the raw text locally so the field can be cleared and retyped; only valid numbers reach the rule.
+    var text by remember(value) { mutableStateOf(value.toString()) }
     OutlinedTextField(
-        value = value.toString(),
-        onValueChange = { onChange(it.toIntOrNull() ?: value) },
+        value = text,
+        onValueChange = { t ->
+            val cleaned = t.filter { c -> c.isDigit() || c == '-' }
+            text = cleaned
+            cleaned.toIntOrNull()?.let(onChange)
+        },
         label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = modifier,

@@ -46,7 +46,10 @@ Notify · toast · ringer · **open app** · **open URL** · **brightness** · *
 
 ### More
 - Multi-step action lists per rule  
-- Cooldown + notes on each rule  
+- Cooldown + notes on each rule, fire count and last-fired time  
+- Tag filters, sort by recent, undo delete, timed pause (1 h / 8 h)  
+- Rule-to-rule actions (enable / disable / run by name), profile switching  
+- Variables: `%battery %ssid %time %date %day %profile %rule %charging %wifi`  
 - **Search** on the home list (name / trigger)  
 - Home-screen **widget** (toggle a rule)  
 - **Plugin API** for other FOSS apps  
@@ -59,7 +62,7 @@ Optional **Shizuku** (preferred) or root `su` for shell / `svc` style actions. E
 
 ## Privacy
 
-No `INTERNET` permission. No analytics. Rules stay on device unless you export them.
+No analytics, no accounts, no telemetry. Rules stay on device unless you export them. The `INTERNET` permission is used only by the optional **HTTP GET** action, which accepts `http://` and `https://` URLs and logs the host only (never the query string).
 
 ## Plugin API
 
@@ -67,6 +70,8 @@ No `INTERNET` permission. No analytics. Rules stay on device unless you export t
 com.endroid.latch.api.FIRE_TRIGGER   extra trigger=<string>
 com.endroid.latch.api.RUN_RULE       extra rule_id=<uuid>
 ```
+
+Any installed app can send these broadcasts, so they can be switched off in Settings (**Plugin API**). When off, Latch ignores them. Turn it off if you have rules with shell actions and do not use plugins.
 
 ## Stable vs beta
 

@@ -49,9 +49,20 @@ class SettingsStore(context: Context) {
         get() = p.getString("active_profile", "default") ?: "default"
         set(v) { p.edit().putString("active_profile", v).apply() }
 
+    /** Epoch ms until which automation is paused (0 = no timed pause). */
+    var pausedUntilMs: Long
+        get() = p.getLong("paused_until", 0L)
+        set(v) { p.edit().putLong("paused_until", v).apply() }
+
+    /** True while paused indefinitely or inside a timed pause; a timed pause ends by itself. Setting it clears any timer. */
     var automationPaused: Boolean
-        get() = p.getBoolean("automation_paused", false)
-        set(v) { p.edit().putBoolean("automation_paused", v).apply() }
+        get() = p.getBoolean("automation_paused", false) || System.currentTimeMillis() < pausedUntilMs
+        set(v) { p.edit().putBoolean("automation_paused", v).putLong("paused_until", 0L).apply() }
+
+    fun pauseForMs(ms: Long) {
+        p.edit().putBoolean("automation_paused", false)
+            .putLong("paused_until", System.currentTimeMillis() + ms.coerceAtLeast(0L)).apply()
+    }
 
     var monitorHeals: Int
         get() = p.getInt("monitor_heals", 0)
