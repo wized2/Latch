@@ -44,6 +44,7 @@ object RuleEngine {
         }
     }
 
+    @Synchronized
     private fun cooldownOk(context: Context, rule: Rule): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val last = prefs.getLong("cd_${rule.id}", 0L)
@@ -61,6 +62,7 @@ object RuleEngine {
      * Battery rules fire when threshold is crossed, or when [force] (monitor start / rule save).
      * Per-rule last-fired state avoids spam while still reacting when the condition becomes true.
      */
+    @Synchronized
     fun onBattery(context: Context, percent: Int, force: Boolean = false) {
         val settings = SettingsStore(context)
         if (settings.automationPaused) return
@@ -127,14 +129,12 @@ object RuleEngine {
     fun onWifi(context: Context, connected: Boolean, ssid: String?) {
         if (connected) {
             fire(context, TriggerType.WIFI_CONNECTED)
-            if (!ssid.isNullOrBlank()) {
-                match(context) {
-                    it.trigger == TriggerType.WIFI_SSID &&
-                        RuleLogic.ssidMatches(ssid, it.triggerParam)
-                }
-            }
+            if (!ssid.isNullOrBlank()) onSsid(context, ssid)
         } else fire(context, TriggerType.WIFI_DISCONNECTED)
     }
+
+    fun onSsid(context: Context, ssid: String) =
+        match(context) { it.trigger == TriggerType.WIFI_SSID && RuleLogic.ssidMatches(ssid, it.triggerParam) }
 
     fun onBluetooth(context: Context, connected: Boolean, name: String? = null, address: String? = null) {
         val type = if (connected) TriggerType.BLUETOOTH_CONNECTED else TriggerType.BLUETOOTH_DISCONNECTED
@@ -157,31 +157,6 @@ object RuleEngine {
         fire(context, if (on) TriggerType.AIRPLANE_ON else TriggerType.AIRPLANE_OFF)
 
     fun onMediaMounted(context: Context) = fire(context, TriggerType.MEDIA_MOUNTED)
-
-    fun onTimeTick(context: Context, hour: Int, minute: Int) {
-        val nowMin = hour * 60 + minute
-        val day = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK)
-        match(context) {
-            when (it.trigger) {
-                TriggerType.TIME_DAILY ->
-                    it.triggerValue == hour && it.triggerValue2 == minute
-                TriggerType.TIME_WINDOW -> {
-                    val endH = it.triggerParam.substringBefore(":").toIntOrNull() ?: 0
-                    val endM = it.triggerParam.substringAfter(":").toIntOrNull() ?: 0
-                    val start = it.triggerValue * 60 + it.triggerValue2
-                    val end = endH * 60 + endM
-                    // Fire once at window start minute
-                    nowMin == start && RuleLogic.inTimeWindow(nowMin, start, end)
-                }
-                TriggerType.DAY_OF_WEEK -> {
-                    // mask in triggerValue; optional hour:minute in value2 as minutes of day (-1 skip)
-                    RuleLogic.dayBitSet(it.triggerValue, day) &&
-                        (it.triggerValue2 < 0 || it.triggerValue2 == nowMin)
-                }
-                else -> false
-            }
-        }
-    }
 
     fun fireType(context: Context, type: TriggerType) =
         match(context) { it.trigger == type }
@@ -248,6 +223,12 @@ object RuleEngine {
 
     /** Rules whose actions are still running; a rule never runs twice at once. */
     private val running: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Blocks until no rule is running or [timeoutMs] passes. Never call it on the main thread. */
+    fun awaitIdle(timeoutMs: Long) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (running.isNotEmpty() && System.currentTimeMillis() < end) Thread.sleep(100L)
+    }
 
     /**
      * Runs [rule] only if automation is not paused, the rule is enabled, its profile is active and its

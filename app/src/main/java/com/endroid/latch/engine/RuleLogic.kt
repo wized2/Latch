@@ -96,6 +96,58 @@ object RuleLogic {
         }
     }
 
+    /**
+     * Next time a clock rule is due, strictly after [nowMs]; null for triggers that are not clock based.
+     * DAY_OF_WEEK keeps its mask in [value] and the minute of the day in [value2] (negative = midnight).
+     */
+    fun nextFireAt(
+        nowMs: Long,
+        trigger: com.endroid.latch.data.TriggerType,
+        value: Int,
+        value2: Int,
+        zone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    ): Long? {
+        val weekly = trigger == com.endroid.latch.data.TriggerType.DAY_OF_WEEK
+        val minuteOfDay = when (trigger) {
+            com.endroid.latch.data.TriggerType.TIME_DAILY,
+            com.endroid.latch.data.TriggerType.TIME_WINDOW -> value.coerceIn(0, 23) * 60 + value2.coerceIn(0, 59)
+            com.endroid.latch.data.TriggerType.DAY_OF_WEEK -> value2.coerceIn(0, 24 * 60 - 1)
+            else -> return null
+        }
+        for (days in 0..7) {
+            val cal = java.util.Calendar.getInstance(zone).apply {
+                timeInMillis = nowMs
+                add(java.util.Calendar.DAY_OF_YEAR, days)
+                set(java.util.Calendar.HOUR_OF_DAY, minuteOfDay / 60)
+                set(java.util.Calendar.MINUTE, minuteOfDay % 60)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis > nowMs && (!weekly || dayBitSet(value, cal.get(java.util.Calendar.DAY_OF_WEEK)))) {
+                return cal.timeInMillis
+            }
+        }
+        return null
+    }
+
+    /**
+     * True when a rule needs the foreground monitor. Clock, boot, app-open and plugin triggers arrive
+     * through alarms, manifest receivers or the accessibility service, so they only need it when their
+     * actions would outlive a broadcast (long waits) or need a live Shizuku connection.
+     */
+    fun needsMonitor(rule: com.endroid.latch.data.Rule): Boolean = when (rule.trigger) {
+        com.endroid.latch.data.TriggerType.TIME_DAILY,
+        com.endroid.latch.data.TriggerType.TIME_WINDOW,
+        com.endroid.latch.data.TriggerType.DAY_OF_WEEK,
+        com.endroid.latch.data.TriggerType.BOOT_COMPLETED,
+        com.endroid.latch.data.TriggerType.APP_OPENED,
+        com.endroid.latch.data.TriggerType.CUSTOM_BROADCAST ->
+            rule.actions.any { needsElevation(it.type) } ||
+                rule.actions.filter { it.type == com.endroid.latch.data.ActionType.WAIT_MS }
+                    .sumOf { it.param.toLongOrNull()?.coerceIn(0, 60_000) ?: 0L } > 5_000L
+        else -> true
+    }
+
     fun clampPercent(v: Int): Int = v.coerceIn(0, 100)
     fun brightnessRaw(percent: Int): Int {
         val p = clampPercent(percent)

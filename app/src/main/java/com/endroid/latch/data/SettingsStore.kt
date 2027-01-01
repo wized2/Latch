@@ -80,17 +80,22 @@ class SettingsStore(context: Context) {
         get() = p.getString("why_log", "") ?: ""
         set(v) { p.edit().putString("why_log", v.takeLast(12000)).apply() }
 
-    fun appendLog(line: String) {
-        if (!logRuns) return
+    fun appendLog(line: String) = synchronized(LOG_LOCK) {
+        if (!logRuns) return@synchronized
         val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
             .format(java.util.Date())
         runLog = "$ts  $line\n$runLog"
     }
 
-    fun appendWhy(line: String) {
-        if (!debugWhy) return
+    fun appendWhy(line: String) = synchronized(LOG_LOCK) {
+        if (!debugWhy) return@synchronized
         val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
             .format(java.util.Date())
         whyLog = "$ts  $line\n$whyLog"
+    }
+
+    private companion object {
+        /** Log lines arrive from the monitor, receiver and action threads. */
+        val LOG_LOCK = Any()
     }
 }

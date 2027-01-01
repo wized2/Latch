@@ -363,4 +363,34 @@ class RuleListHelpersTest {
         org.junit.Assert.assertFalse(RuleLogic.isOff("on"))
         org.junit.Assert.assertFalse(RuleLogic.isOff(""))
     }
+
+    private val utc = java.util.TimeZone.getTimeZone("UTC")
+    private val day = 86_400_000L
+    // 1970-01-01 was a Thursday.
+    private fun next(now: Long, type: com.endroid.latch.data.TriggerType, value: Int, value2: Int) =
+        RuleLogic.nextFireAt(now, type, value, value2, utc)
+
+    @org.junit.Test fun nextDailyFireIsStrictlyLater() {
+        val type = com.endroid.latch.data.TriggerType.TIME_DAILY
+        org.junit.Assert.assertEquals(8 * 3_600_000L, next(0L, type, 8, 0))
+        org.junit.Assert.assertEquals(day + 8 * 3_600_000L, next(8 * 3_600_000L, type, 8, 0))
+    }
+
+    @org.junit.Test fun nextWeeklyFireSkipsToMaskedDay() {
+        val type = com.endroid.latch.data.TriggerType.DAY_OF_WEEK
+        val monday = 1 shl 1
+        org.junit.Assert.assertEquals(4 * day + 450 * 60_000L, next(0L, type, monday, 450))
+        org.junit.Assert.assertNull(next(0L, type, 0, 450))
+    }
+
+    @org.junit.Test fun monitorOnlyWhenNeeded() {
+        fun rule(t: com.endroid.latch.data.TriggerType, vararg a: com.endroid.latch.data.RuleAction) =
+            com.endroid.latch.data.Rule(name = "r", trigger = t, actions = a.toList())
+        val toast = com.endroid.latch.data.RuleAction(com.endroid.latch.data.ActionType.TOAST)
+        val wait = com.endroid.latch.data.RuleAction(com.endroid.latch.data.ActionType.WAIT_MS, param = "20000")
+        val time = com.endroid.latch.data.TriggerType.TIME_DAILY
+        org.junit.Assert.assertFalse(RuleLogic.needsMonitor(rule(time, toast)))
+        org.junit.Assert.assertTrue(RuleLogic.needsMonitor(rule(time, wait)))
+        org.junit.Assert.assertTrue(RuleLogic.needsMonitor(rule(com.endroid.latch.data.TriggerType.SCREEN_ON, toast)))
+    }
 }

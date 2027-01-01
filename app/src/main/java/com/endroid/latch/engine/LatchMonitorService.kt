@@ -6,14 +6,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.IBinder
 import android.os.SystemClock
@@ -22,11 +23,11 @@ import androidx.core.content.ContextCompat
 import com.endroid.latch.MainActivity
 import com.endroid.latch.R
 import com.endroid.latch.data.RuleStore
+import com.endroid.latch.data.SettingsStore
 import com.endroid.latch.receiver.ConnectivityReceiver
 import com.endroid.latch.receiver.HeadsetReceiver
 import com.endroid.latch.receiver.PowerReceiver
 import com.endroid.latch.receiver.SystemEventReceiver
-import com.endroid.latch.receiver.TimeTickReceiver
 
 /**
  * Sticky "monitor" foreground service — host for dynamic BroadcastReceivers.
@@ -35,21 +36,30 @@ import com.endroid.latch.receiver.TimeTickReceiver
  * startForeground(specialUse) is active keeps Wi‑Fi, power, screen, and package
  * events flowing offline without WorkManager polling.
  *
- * A watchdog exact alarm restarts this service if the OS kills it.
+ * It only runs while an enabled rule needs it (see [RuleLogic.needsMonitor]). A watchdog alarm and
+ * [MonitorJobService] restart it if the OS kills it.
  */
 class LatchMonitorService : Service() {
     private val power = PowerReceiver()
     private val headset = HeadsetReceiver()
-    private val timeTick = TimeTickReceiver()
     private val connectivity = ConnectivityReceiver()
     private val systemEvents = SystemEventReceiver()
     private var registered = false
+    private var thread: HandlerThread? = null
+    private var handler: Handler? = null
+    private var wifi: WifiMonitor? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         ensureMonitorChannel()
+        // Rules are evaluated off the main thread so a busy event stream never stalls the UI.
+        thread = HandlerThread("latch-monitor").also { it.start(); handler = Handler(it.looper) }
+        val st = SettingsStore(this)
+        st.lastMonitorStartMs = System.currentTimeMillis()
+        st.monitorHeals = st.monitorHeals + 1
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -77,15 +87,13 @@ class LatchMonitorService : Service() {
                 startForeground(NOTIF_ID, notif)
             }
         } catch (_: Exception) {
-            startForeground(NOTIF_ID, notif)
+            // Android 12+ can refuse a background restart; the watchdog tries again later.
+            scheduleWatchdog(this)
+            stopSelf()
+            return START_NOT_STICKY
         }
         registerAll()
         scheduleWatchdog(this)
-        val st = com.endroid.latch.data.SettingsStore(this)
-        st.lastMonitorStartMs = System.currentTimeMillis()
-        st.monitorHeals = st.monitorHeals + 1
-        val pct = PowerReceiver.batteryPercent(this, null)
-        if (pct >= 0) RuleEngine.onBattery(this, pct, force = false)
         return START_STICKY
     }
 
@@ -104,27 +112,16 @@ class LatchMonitorService : Service() {
                 addAction(Intent.ACTION_BATTERY_LOW)
                 addAction(Intent.ACTION_BATTERY_OKAY)
             }
-            ContextCompat.registerReceiver(this, power, powerFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            ContextCompat.registerReceiver(
-                this, headset, IntentFilter(Intent.ACTION_HEADSET_PLUG),
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            val timeFilter = IntentFilter().apply {
-                addAction(Intent.ACTION_TIME_TICK)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_TIMEZONE_CHANGED)
-            }
-            ContextCompat.registerReceiver(this, timeTick, timeFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            register(power, powerFilter)
+            register(headset, IntentFilter(Intent.ACTION_HEADSET_PLUG))
             val netFilter = IntentFilter().apply {
-                addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
-                addAction(ConnectivityManager.CONNECTIVITY_ACTION)
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
             }
-            ContextCompat.registerReceiver(this, connectivity, netFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            register(connectivity, netFilter)
             val sysFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_USER_PRESENT)
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
@@ -133,30 +130,38 @@ class LatchMonitorService : Service() {
                 addAction(Intent.ACTION_DOCK_EVENT)
                 addAction(Intent.ACTION_SHUTDOWN)
             }
-            ContextCompat.registerReceiver(this, systemEvents, sysFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            register(systemEvents, sysFilter)
             val pkgFilter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
                 addAction(Intent.ACTION_PACKAGE_REMOVED)
                 addDataScheme("package")
             }
-            ContextCompat.registerReceiver(this, systemEvents, pkgFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            register(systemEvents, pkgFilter)
             val mediaFilter = IntentFilter(Intent.ACTION_MEDIA_MOUNTED).apply { addDataScheme("file") }
-            ContextCompat.registerReceiver(this, connectivity, mediaFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            register(connectivity, mediaFilter)
+            wifi = handler?.let { WifiMonitor(this, it).also { m -> m.start() } }
             registered = true
         } catch (_: Exception) {
             registered = false
         }
     }
 
+    private fun register(receiver: BroadcastReceiver, filter: IntentFilter) {
+        ContextCompat.registerReceiver(this, receiver, filter, null, handler, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
     override fun onDestroy() {
+        running = false
+        wifi?.stop()
+        wifi = null
         if (registered) {
             runCatching { unregisterReceiver(power) }
             runCatching { unregisterReceiver(headset) }
-            runCatching { unregisterReceiver(timeTick) }
             runCatching { unregisterReceiver(connectivity) }
             runCatching { unregisterReceiver(systemEvents) }
             registered = false
         }
+        thread?.quitSafely()
         scheduleWatchdog(this, delayMs = 3_000L)
         super.onDestroy()
     }
@@ -181,16 +186,25 @@ class LatchMonitorService : Service() {
     companion object {
         const val MONITOR_CHANNEL = "latch_monitor"
         const val NOTIF_ID = 41
-        private const val WATCHDOG_MS = 10 * 60 * 1000L
+        private const val WATCHDOG_MS = 15 * 60 * 1000L
+
+        /** True while the service exists in this process. */
+        @Volatile var running = false
+            private set
+
+        private fun wanted(context: Context): Boolean =
+            RuleStore(context).load().any { it.enabled && RuleLogic.needsMonitor(it) }
 
         fun refresh(context: Context) {
-            val needs = RuleStore(context).load().any { it.enabled }
+            val needs = wanted(context)
             val i = Intent(context, LatchMonitorService::class.java)
+            MonitorJobService.sync(context, needs)
             if (needs) {
-                try {
-                    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i)
-                    else context.startService(i)
-                } catch (_: Exception) { }
+                if (!running) {
+                    try {
+                        context.startForegroundService(i)
+                    } catch (_: Exception) { }
+                }
                 scheduleWatchdog(context)
             } else {
                 context.stopService(i)
@@ -198,19 +212,19 @@ class LatchMonitorService : Service() {
             }
         }
 
+        /**
+         * Deliberately not a wake-up alarm: it runs the next time the device is awake, which is when
+         * events happen, and costs no extra wake-ups. Exact so that it may restart the service.
+         */
         fun scheduleWatchdog(context: Context, delayMs: Long = WATCHDOG_MS) {
-            if (!RuleStore(context).load().any { it.enabled }) return
+            if (!wanted(context)) return
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = watchdogPi(context)
             val trigger = SystemClock.elapsedRealtime() + delayMs
             try {
-                if (Build.VERSION.SDK_INT >= 23) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
-                } else {
-                    am.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
-                }
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, trigger, pi)
             } catch (_: SecurityException) {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pi)
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME, trigger, pi)
             } catch (_: Exception) { }
         }
 
