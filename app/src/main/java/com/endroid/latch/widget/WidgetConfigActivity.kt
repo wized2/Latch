@@ -14,8 +14,11 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.endroid.latch.R
 import com.endroid.latch.data.RuleStore
+import com.endroid.latch.ui.describe
 import com.endroid.latch.ui.LatchTheme
 
 class WidgetConfigActivity : ComponentActivity() {
@@ -35,7 +38,7 @@ class WidgetConfigActivity : ComponentActivity() {
                 LazyColumn(Modifier.padding(16.dp)) {
                     item {
                         Text(
-                            "Pick a rule for the widget",
+                            stringResource(R.string.widget_config_title),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(bottom = 12.dp),
                         )
@@ -43,7 +46,7 @@ class WidgetConfigActivity : ComponentActivity() {
                     items(rules) { rule ->
                         ListItem(
                             headlineContent = { Text(rule.name) },
-                            supportingContent = { Text(rule.triggerSummary()) },
+                            supportingContent = { Text(rule.describe(this@WidgetConfigActivity)) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {

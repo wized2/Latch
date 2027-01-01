@@ -108,12 +108,12 @@ class RuleStore(private val context: Context) {
         LatchMonitorService.refresh(context)
     }
 
-    /** Clone a rule with a new id and " (copy)" suffix; disabled by default. */
-    fun duplicate(id: String): Rule? {
+    /** Clone a rule with a new id under [copyName]; disabled by default. */
+    fun duplicate(id: String, copyName: String): Rule? {
         val src = load().firstOrNull { it.id == id } ?: return null
         val copy = src.copy(
             id = java.util.UUID.randomUUID().toString(),
-            name = src.name + " (copy)",
+            name = copyName,
             enabled = false,
             lastFiredMs = 0L,
             fireCount = 0,

@@ -80,22 +80,6 @@ object RuleLogic {
     /** True for a 24-hour "H:MM" or "HH:MM" clock string. */
     fun isClockTime(s: String): Boolean = Regex("([01]?[0-9]|2[0-3]):[0-5][0-9]").matches(s.trim())
 
-    /** Human label for a day mask (Calendar SUNDAY=bit 0 … SATURDAY=bit 6). */
-    fun dayNames(mask: Int): String {
-        val m = mask and 0x7F
-        val weekdays = 0b0111110 // Mon..Fri
-        val weekend = 0b1000001 // Sun, Sat
-        return when (m) {
-            0 -> "No days"
-            0x7F -> "Every day"
-            weekdays -> "Weekdays"
-            weekend -> "Weekends"
-            else -> listOf(1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat", 0 to "Sun")
-                .filter { (m shr it.first) and 1 == 1 }
-                .joinToString(", ") { it.second }
-        }
-    }
-
     /**
      * Next time a clock rule is due, strictly after [nowMs]; null for triggers that are not clock based.
      * DAY_OF_WEEK keeps its mask in [value] and the minute of the day in [value2] (negative = midnight).
@@ -189,18 +173,6 @@ object RuleLogic {
     fun expandVars(input: String, quote: (String) -> String, resolve: (String) -> String): String {
         if (input.indexOf('%') < 0) return input
         return VAR_NAMES.replace(input) { m -> quote(resolve(m.groupValues[1].lowercase())) }
-    }
-
-    /** "just now", "5 min ago", "3 h ago", "2 d ago"; empty when [thenMs] is not set. */
-    fun relativeTime(nowMs: Long, thenMs: Long): String {
-        if (thenMs <= 0L) return ""
-        val s = ((nowMs - thenMs) / 1000).coerceAtLeast(0)
-        return when {
-            s < 45 -> "just now"
-            s < 3600 -> "${(s / 60).coerceAtLeast(1)} min ago"
-            s < 86_400 -> "${s / 3600} h ago"
-            else -> "${s / 86_400} d ago"
-        }
     }
 
     /** Finds a rule by exact id first, then by case-insensitive name. Null when nothing (or no unique name) matches. */

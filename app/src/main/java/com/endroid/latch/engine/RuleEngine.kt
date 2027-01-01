@@ -24,6 +24,7 @@ import com.endroid.latch.data.Rule
 import com.endroid.latch.data.RuleStore
 import com.endroid.latch.data.SettingsStore
 import com.endroid.latch.data.TriggerType
+import com.endroid.latch.ui.describe
 import kotlin.concurrent.thread
 
 object RuleEngine {
@@ -289,7 +290,7 @@ object RuleEngine {
             }
             ActionType.NOTIFY -> {
                 val title = Variables.expand(context, action.title, ruleName = rule.name).ifBlank { rule.name }
-                val body = Variables.expand(context, action.text, ruleName = rule.name).ifBlank { rule.triggerSummary() }
+                val body = Variables.expand(context, action.text, ruleName = rule.name).ifBlank { rule.describe(context) }
                 val notif = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_latch)
                     .setContentTitle(title).setContentText(body)
@@ -331,7 +332,7 @@ object RuleEngine {
                     Log.w(TAG, "SET_BRIGHTNESS blocked: WRITE_SETTINGS not granted")
                     SettingsStore(context).appendLog("ERR brightness: enable Modify system settings")
                     android.os.Handler(context.mainLooper).post {
-                        Toast.makeText(context, "Enable Modify system settings for brightness", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, R.string.toast_write_settings, Toast.LENGTH_LONG).show()
                     }
                     return
                 }

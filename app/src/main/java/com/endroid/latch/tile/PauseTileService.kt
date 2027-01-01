@@ -4,6 +4,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
+import com.endroid.latch.R
 import com.endroid.latch.data.SettingsStore
 
 @RequiresApi(24)
@@ -22,7 +23,7 @@ class PauseTileService : TileService() {
         val paused = SettingsStore(this).automationPaused
         qsTile?.apply {
             state = if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-            label = if (paused) "Latch paused" else "Latch active"
+            label = getString(if (paused) R.string.tile_paused else R.string.tile_active)
             updateTile()
         }
     }

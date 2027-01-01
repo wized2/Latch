@@ -246,13 +246,6 @@ class RuleLogicTest {
         assertEquals("?", RuleLogic.hostForLog("not a url"))
     }
 
-    @Test fun dayNamesLabels() {
-        assertEquals("Every day", RuleLogic.dayNames(0x7F))
-        assertEquals("Weekdays", RuleLogic.dayNames(0b0111110))
-        assertEquals("Weekends", RuleLogic.dayNames(0b1000001))
-        assertEquals("Mon, Wed", RuleLogic.dayNames(0b0001010))
-        assertEquals("No days", RuleLogic.dayNames(0))
-    }
 
     @Test fun clockTimeValidation() {
         assertTrue(RuleLogic.isClockTime("06:30"))
@@ -327,15 +320,6 @@ class VariableExpansionTest {
 }
 
 class RuleListHelpersTest {
-    @org.junit.Test fun relativeTimeBuckets() {
-        val now = 1_000_000_000L
-        org.junit.Assert.assertEquals("", RuleLogic.relativeTime(now, 0L))
-        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now - 10_000))
-        org.junit.Assert.assertEquals("5 min ago", RuleLogic.relativeTime(now, now - 5 * 60_000))
-        org.junit.Assert.assertEquals("3 h ago", RuleLogic.relativeTime(now, now - 3 * 3_600_000))
-        org.junit.Assert.assertEquals("2 d ago", RuleLogic.relativeTime(now, now - 2 * 86_400_000L))
-        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now + 5_000))
-    }
 
     @org.junit.Test fun findByRefPrefersIdThenName() {
         val items = listOf("a1" to "Work", "b2" to "Home", "c3" to "home")
