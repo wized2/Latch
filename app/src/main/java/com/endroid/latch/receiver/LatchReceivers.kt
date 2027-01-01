@@ -21,6 +21,11 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent?.action
         if (action != Intent.ACTION_BOOT_COMPLETED && action !in REARM_ACTIONS) return
         val app = context.applicationContext
+        // After a reboot, joining Wi-Fi is a new connection, not a leftover from before.
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
+            app.getSharedPreferences("latch_net", Context.MODE_PRIVATE).edit()
+                .putBoolean("wifi", false).remove("ssid").apply()
+        }
         TimeScheduler.rescheduleAll(app)
         AppWatchService.refresh(app)
         LatchMonitorService.refresh(app)

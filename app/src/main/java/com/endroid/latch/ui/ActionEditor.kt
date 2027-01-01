@@ -48,7 +48,7 @@ internal fun ActionEditor(
                 }
             }
             Dropdown(stringResource(R.string.action), ActionType.entries, action.type, { stringResource(it.labelRes) }) {
-                onChange(action.copy(type = it, param = "", text = "", title = ""))
+                if (it != action.type) onChange(action.copy(type = it, param = "", text = "", title = ""))
             }
             when (action.type) {
                 ActionType.NOTIFY -> {

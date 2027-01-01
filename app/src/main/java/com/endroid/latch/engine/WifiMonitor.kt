@@ -59,7 +59,10 @@ class WifiMonitor(context: Context, private val handler: Handler) {
         val prefs = app.getSharedPreferences("latch_net", Context.MODE_PRIVATE)
         val was = prefs.getBoolean("wifi", false)
         val last = prefs.getString("ssid", null)
-        if (connected != was) {
+        // Nothing seen yet (the monitor was off): remember the state without treating it as an event.
+        if (!prefs.contains("wifi")) {
+            prefs.edit().putBoolean("wifi", connected).putString("ssid", ssid).apply()
+        } else if (connected != was) {
             prefs.edit().putBoolean("wifi", connected).putString("ssid", ssid).apply()
             RuleEngine.onWifi(app, connected, ssid)
         } else if (connected && ssid != null && ssid != last) {

@@ -208,6 +208,8 @@ class LatchMonitorService : Service() {
                 scheduleWatchdog(context)
             } else {
                 context.stopService(i)
+                // What the monitor last saw goes stale once it stops watching.
+                context.getSharedPreferences("latch_net", Context.MODE_PRIVATE).edit().clear().apply()
                 cancelWatchdog(context)
             }
         }
