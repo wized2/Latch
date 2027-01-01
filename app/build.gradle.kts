@@ -12,9 +12,9 @@ android {
         applicationId = "com.endroid.latch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.10.0"
-        resourceConfigurations += listOf("en", "es", "de")
+        versionCode = 16
+        versionName = "0.11.0"
+        resourceConfigurations += listOf("en", "es", "de", "pt-rBR")
         buildConfigField("String", "VERSION_NAME", "\"${defaultConfig.versionName}\"")
     }
 
@@ -111,5 +111,6 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 

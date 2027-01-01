@@ -1,13 +1,13 @@
-# Latch 0.8.0
+# Latch 0.11.0
 
-## Security
-- Shell-injection fix for the force-stop action (package names are validated)
-- Plugin API switch is now enforced
-- HTTP GET action: http(s) only, host-only logging
+### New
+- **Brazilian Portuguese** for notifications, the widget and the accessibility service (thanks @guirbmuller)
+- **Spanish** translation of those strings is now complete
+- **Import** accepts recipe files (`{"rules": [...]}`) as well as exported rule lists; imported rules still arrive switched off
+- New recipes: Bedtime wind-down, Car Bluetooth and Commute music
 
-## Reliability
-- Shell / su timeouts that actually fire
-- Cached su probe
+## Also new since 0.6.3
+- **Security:** variables are shell-quoted in Shell actions, imported rules arrive switched off, and cloud backup is disabled
+- Rule stats, tag filters, undo delete, timed pause, rule-to-rule actions, and more conditions and variables
 
-## Docs
-- README privacy section now matches the manifest (INTERNET is used only by HTTP GET)
+Full details are in [CHANGELOG.md](https://github.com/wized2/Latch/blob/main/CHANGELOG.md).

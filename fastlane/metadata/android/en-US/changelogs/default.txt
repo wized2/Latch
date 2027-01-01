@@ -1,1 +1,1 @@
-Recipe packs, clearer docs, and reliability polish for Android 12+.
+Brazilian Portuguese, full Spanish strings, recipe file import and three new recipes.

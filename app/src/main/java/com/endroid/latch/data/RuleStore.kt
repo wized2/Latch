@@ -16,7 +16,7 @@ class RuleStore(private val context: Context) {
      * rule instead of every rule. Returns the rules plus how many entries were skipped.
      */
     private fun parse(text: String): Pair<List<Rule>, Int> {
-        val arr = JSONArray(text)
+        val arr = RuleJson.array(text)
         val out = ArrayList<Rule>()
         var skipped = 0
         for (i in 0 until arr.length()) {

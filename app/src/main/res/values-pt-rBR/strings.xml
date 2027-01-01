@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Latch</string>
+    <string name="channel_actions">Ações das regras</string>
+    <string name="channel_actions_desc">Notificações criadas pelas suas regras do Latch</string>
+    <string name="app_watch_title">Monitoramento de apps do Latch</string>
+    <string name="app_watch_text">Verificando qual app está em primeiro plano para aplicar as regras</string>
+    <string name="widget_label">Ativar ou desativar regra do Latch</string>
+    <string name="widget_pick">Toque para configurar</string>
+    <string name="widget_on">ATIVADA — toque para desativar</string>
+    <string name="widget_off">DESATIVADA — toque para ativar</string>
+    <string name="monitor_title">O Latch está ativo</string>
+    <string name="monitor_text">Monitorando bateria, rede e outros acionadores</string>
+    <string name="monitor_channel">Monitoramento do Latch</string>
+    <string name="monitor_channel_desc">Mantém as automações em execução em segundo plano</string>
+    <string name="accessibility_service_description">Nas regras APP_OPENED, o Latch usa o serviço de acessibilidade apenas para detectar quando um app passa para o primeiro plano. O Latch não lê nem armazena o conteúdo da tela.</string>
+    <string name="accessibility_service_label">Acionadores de aplicativos do Latch</string>
+</resources>
