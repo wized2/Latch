@@ -1,4 +1,4 @@
-## Unreleased
+## 0.12.0
 
 ### Fixed
 - Time-window and weekday rules no longer get missed while the phone sleeps

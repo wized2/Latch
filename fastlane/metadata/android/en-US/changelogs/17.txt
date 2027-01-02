@@ -1,0 +1,1 @@
+More reliable background triggers, a redesigned interface and more translations.
