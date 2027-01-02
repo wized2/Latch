@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.endroid.latch.R
 import com.endroid.latch.data.RuleStore
@@ -25,8 +26,10 @@ class AppWatchService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
-            poll()
-            handler.postDelayed(this, 2500L)
+            // Nothing can be opened while the screen is off, so look far less often.
+            val awake = getSystemService(PowerManager::class.java)?.isInteractive != false
+            if (awake) poll()
+            handler.postDelayed(this, if (awake) 2500L else 15_000L)
         }
     }
 
@@ -46,10 +49,15 @@ class AppWatchService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(42, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(42, notif)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(42, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(42, notif)
+            }
+        } catch (_: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         handler.removeCallbacks(tick)
         handler.post(tick)

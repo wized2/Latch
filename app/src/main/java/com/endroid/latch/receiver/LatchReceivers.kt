@@ -5,33 +5,59 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import com.endroid.latch.data.RuleStore
+import com.endroid.latch.engine.AppWatchService
 import com.endroid.latch.engine.LatchMonitorService
 import com.endroid.latch.engine.RuleEngine
 import com.endroid.latch.engine.TimeScheduler
 import com.endroid.latch.widget.LatchWidgetProvider
-import java.util.Calendar
+import kotlin.concurrent.thread
 
+/** Boot, app update and clock changes: all are delivered to the manifest and may start the monitor. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action == Intent.ACTION_BOOT_COMPLETED ||
-            intent?.action == Intent.ACTION_LOCKED_BOOT_COMPLETED
-        ) {
-            val app = context.applicationContext
-            RuleEngine.onBoot(app)
-            TimeScheduler.rescheduleAll(app)
-            com.endroid.latch.engine.AppWatchService.refresh(app)
-            LatchMonitorService.refresh(app)
+        val action = intent?.action
+        if (action != Intent.ACTION_BOOT_COMPLETED && action !in REARM_ACTIONS) return
+        val app = context.applicationContext
+        // After a reboot, joining Wi-Fi is a new connection, not a leftover from before.
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
+            app.getSharedPreferences("latch_net", Context.MODE_PRIVATE).edit()
+                .putBoolean("wifi", false).remove("ssid").apply()
         }
+        TimeScheduler.rescheduleAll(app)
+        AppWatchService.refresh(app)
+        LatchMonitorService.refresh(app)
+        if (action == Intent.ACTION_BOOT_COMPLETED) {
+            RuleEngine.onBoot(app)
+            holdWhileRunning()
+        }
+    }
+
+    private companion object {
+        val REARM_ACTIONS = setOf(
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+        )
+    }
+}
+
+/** Keeps the process alive (up to the broadcast limit) while actions started by this broadcast run. */
+private fun BroadcastReceiver.holdWhileRunning() {
+    val pending = goAsync() ?: return
+    thread {
+        RuleEngine.awaitIdle(8_000L)
+        pending.finish()
     }
 }
 
 class PowerReceiver : BroadcastReceiver() {
+    /** Level and plug state last evaluated: BATTERY_CHANGED also fires for voltage and temperature. */
+    private var lastState = ""
+
     override fun onReceive(context: Context, intent: Intent?) {
         val app = context.applicationContext
         when (intent?.action) {
@@ -39,7 +65,11 @@ class PowerReceiver : BroadcastReceiver() {
             Intent.ACTION_POWER_DISCONNECTED -> RuleEngine.onPowerConnected(app, false)
             Intent.ACTION_BATTERY_CHANGED, Intent.ACTION_BATTERY_LOW, Intent.ACTION_BATTERY_OKAY -> {
                 val pct = batteryPercent(context, intent)
-                if (pct >= 0) RuleEngine.onBattery(app, pct)
+                val state = "$pct:${intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)}"
+                if (pct >= 0 && state != lastState) {
+                    lastState = state
+                    RuleEngine.onBattery(app, pct)
+                }
             }
         }
     }
@@ -61,7 +91,8 @@ class PowerReceiver : BroadcastReceiver() {
 
 class HeadsetReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_HEADSET_PLUG) return
+        // The current state is replayed on registration; that is not someone plugging in.
+        if (intent?.action != Intent.ACTION_HEADSET_PLUG || isInitialStickyBroadcast) return
         val state = intent.getIntExtra("state", -1)
         if (state == 1) RuleEngine.onHeadphones(context.applicationContext, true)
         if (state == 0) RuleEngine.onHeadphones(context.applicationContext, false)
@@ -72,28 +103,6 @@ class ConnectivityReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val app = context.applicationContext
         when (intent?.action) {
-            WifiManager.NETWORK_STATE_CHANGED_ACTION, ConnectivityManager.CONNECTIVITY_ACTION -> {
-                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                val wifi = isWifiConnected(cm)
-                val ssid = currentSsid(app)
-                // edge detection via prefs
-                val prefs = app.getSharedPreferences("latch_net", Context.MODE_PRIVATE)
-                val was = prefs.getBoolean("wifi", false)
-                val now = System.currentTimeMillis()
-                val lastTs = prefs.getLong("wifi_ts", 0L)
-                if (now - lastTs < 800L) return
-                if (wifi != was) {
-                    prefs.edit().putBoolean("wifi", wifi).putLong("wifi_ts", now)
-                        .putString("ssid", if (wifi) ssid else null).apply()
-                    RuleEngine.onWifi(app, wifi, ssid)
-                } else if (wifi && !ssid.isNullOrBlank()) {
-                    val lastSsid = prefs.getString("ssid", null)
-                    if (ssid != lastSsid) {
-                        prefs.edit().putString("ssid", ssid).putLong("wifi_ts", now).apply()
-                        RuleEngine.onWifi(app, true, ssid)
-                    }
-                }
-            }
             BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 val device: BluetoothDevice? = try {
                     if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -116,44 +125,6 @@ class ConnectivityReceiver : BroadcastReceiver() {
             Intent.ACTION_MEDIA_MOUNTED -> RuleEngine.onMediaMounted(app)
         }
     }
-
-    private fun isWifiConnected(cm: ConnectivityManager): Boolean {
-        if (Build.VERSION.SDK_INT >= 23) {
-            val net = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(net) ?: return false
-            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-        }
-        @Suppress("DEPRECATION")
-        return cm.activeNetworkInfo?.type == ConnectivityManager.TYPE_WIFI &&
-            cm.activeNetworkInfo?.isConnected == true
-    }
-
-    private fun currentSsid(context: Context): String? {
-        return try {
-            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            @Suppress("DEPRECATION")
-            val info = wm.connectionInfo
-            val ssid = info?.ssid
-            if (ssid.isNullOrBlank() || ssid == "<unknown ssid>") null else ssid.trim('"')
-        } catch (_: Exception) {
-            null
-        }
-    }
-}
-
-class TimeTickReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_TIME_TICK &&
-            intent?.action != Intent.ACTION_TIME_CHANGED &&
-            intent?.action != Intent.ACTION_TIMEZONE_CHANGED
-        ) return
-        val cal = Calendar.getInstance()
-        RuleEngine.onTimeTick(
-            context.applicationContext,
-            cal.get(Calendar.HOUR_OF_DAY),
-            cal.get(Calendar.MINUTE),
-        )
-    }
 }
 
 class DailyAlarmReceiver : BroadcastReceiver() {
@@ -162,13 +133,9 @@ class DailyAlarmReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         val ruleId = intent.getStringExtra(EXTRA_RULE_ID)
         val store = RuleStore(app)
-        if (!ruleId.isNullOrBlank()) {
-            store.load().find { it.id == ruleId && it.enabled }?.let { RuleEngine.runChecked(app, it) }
-        } else {
-            val cal = Calendar.getInstance()
-            RuleEngine.onTimeTick(app, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
-        }
+        store.load().find { it.id == ruleId && it.enabled }?.let { RuleEngine.runChecked(app, it) }
         TimeScheduler.rescheduleAll(app)
+        holdWhileRunning()
     }
 
     companion object {
@@ -196,6 +163,7 @@ class PluginReceiver : BroadcastReceiver() {
                 }
             }
         }
+        holdWhileRunning()
     }
 
     companion object {

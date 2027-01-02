@@ -9,6 +9,8 @@ import com.endroid.latch.engine.RuleEngine
 
 class SystemEventReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // Dock and storage state are sticky: a replay on registration is not a new event.
+        if (isInitialStickyBroadcast) return
         val app = context.applicationContext
         when (intent?.action) {
             Intent.ACTION_USER_PRESENT -> RuleEngine.fireType(app, TriggerType.USER_PRESENT)

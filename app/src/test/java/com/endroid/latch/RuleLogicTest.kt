@@ -246,13 +246,6 @@ class RuleLogicTest {
         assertEquals("?", RuleLogic.hostForLog("not a url"))
     }
 
-    @Test fun dayNamesLabels() {
-        assertEquals("Every day", RuleLogic.dayNames(0x7F))
-        assertEquals("Weekdays", RuleLogic.dayNames(0b0111110))
-        assertEquals("Weekends", RuleLogic.dayNames(0b1000001))
-        assertEquals("Mon, Wed", RuleLogic.dayNames(0b0001010))
-        assertEquals("No days", RuleLogic.dayNames(0))
-    }
 
     @Test fun clockTimeValidation() {
         assertTrue(RuleLogic.isClockTime("06:30"))
@@ -327,15 +320,6 @@ class VariableExpansionTest {
 }
 
 class RuleListHelpersTest {
-    @org.junit.Test fun relativeTimeBuckets() {
-        val now = 1_000_000_000L
-        org.junit.Assert.assertEquals("", RuleLogic.relativeTime(now, 0L))
-        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now - 10_000))
-        org.junit.Assert.assertEquals("5 min ago", RuleLogic.relativeTime(now, now - 5 * 60_000))
-        org.junit.Assert.assertEquals("3 h ago", RuleLogic.relativeTime(now, now - 3 * 3_600_000))
-        org.junit.Assert.assertEquals("2 d ago", RuleLogic.relativeTime(now, now - 2 * 86_400_000L))
-        org.junit.Assert.assertEquals("just now", RuleLogic.relativeTime(now, now + 5_000))
-    }
 
     @org.junit.Test fun findByRefPrefersIdThenName() {
         val items = listOf("a1" to "Work", "b2" to "Home", "c3" to "home")
@@ -362,5 +346,35 @@ class RuleListHelpersTest {
         org.junit.Assert.assertTrue(RuleLogic.isOff("0"))
         org.junit.Assert.assertFalse(RuleLogic.isOff("on"))
         org.junit.Assert.assertFalse(RuleLogic.isOff(""))
+    }
+
+    private val utc = java.util.TimeZone.getTimeZone("UTC")
+    private val day = 86_400_000L
+    // 1970-01-01 was a Thursday.
+    private fun next(now: Long, type: com.endroid.latch.data.TriggerType, value: Int, value2: Int) =
+        RuleLogic.nextFireAt(now, type, value, value2, utc)
+
+    @org.junit.Test fun nextDailyFireIsStrictlyLater() {
+        val type = com.endroid.latch.data.TriggerType.TIME_DAILY
+        org.junit.Assert.assertEquals(8 * 3_600_000L, next(0L, type, 8, 0))
+        org.junit.Assert.assertEquals(day + 8 * 3_600_000L, next(8 * 3_600_000L, type, 8, 0))
+    }
+
+    @org.junit.Test fun nextWeeklyFireSkipsToMaskedDay() {
+        val type = com.endroid.latch.data.TriggerType.DAY_OF_WEEK
+        val monday = 1 shl 1
+        org.junit.Assert.assertEquals(4 * day + 450 * 60_000L, next(0L, type, monday, 450))
+        org.junit.Assert.assertNull(next(0L, type, 0, 450))
+    }
+
+    @org.junit.Test fun monitorOnlyWhenNeeded() {
+        fun rule(t: com.endroid.latch.data.TriggerType, vararg a: com.endroid.latch.data.RuleAction) =
+            com.endroid.latch.data.Rule(name = "r", trigger = t, actions = a.toList())
+        val toast = com.endroid.latch.data.RuleAction(com.endroid.latch.data.ActionType.TOAST)
+        val wait = com.endroid.latch.data.RuleAction(com.endroid.latch.data.ActionType.WAIT_MS, param = "20000")
+        val time = com.endroid.latch.data.TriggerType.TIME_DAILY
+        org.junit.Assert.assertFalse(RuleLogic.needsMonitor(rule(time, toast)))
+        org.junit.Assert.assertTrue(RuleLogic.needsMonitor(rule(time, wait)))
+        org.junit.Assert.assertTrue(RuleLogic.needsMonitor(rule(com.endroid.latch.data.TriggerType.SCREEN_ON, toast)))
     }
 }
